@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 from reducers.reduce_snapshot import (
     COLLECTED_CLASSIFICATIONS,
@@ -214,9 +214,9 @@ def parse_nft_tables(snapshot_dir: Path) -> dict[str, dict[str, object]]:
             continue
         chain = NFT_CHAIN_RE.match(raw)
         if chain and current:
-            tables[current]["chains"].append(chain.group("name"))  # type: ignore[union-attr]
+            tables[current]["chains"].append(chain.group("name"))
     for entry in tables.values():
-        entry["chains"] = sorted(entry["chains"])  # type: ignore[arg-type]
+        entry["chains"] = sorted(entry["chains"])
     return tables
 
 
@@ -225,18 +225,19 @@ class SnapshotView:
     """A snapshot's reduced summary alongside the artifacts it was reduced from."""
 
     path: Path
-    summary: dict[str, object]
+    summary: dict[str, Any]
+    health: dict[str, Any] = field(init=False)
 
-    @property
-    def health(self) -> dict[str, dict[str, object]]:
-        artifacts = self.summary["collection_health"]["artifacts"]  # type: ignore[index]
-        return {item["name"]: item for item in artifacts}
+    def __post_init__(self) -> None:
+        self.health = {
+            item["name"]: item for item in self.summary["collection_health"]["artifacts"]
+        }
 
     def collected(self, artifact: str) -> bool:
         item = self.health.get(artifact)
         return bool(item) and item["classification"] in COLLECTED_CLASSIFICATIONS
 
-    def health_state(self, artifact: str) -> dict[str, object]:
+    def health_state(self, artifact: str) -> dict[str, Any]:
         item = self.health.get(artifact, {})
         return {
             "collected": self.collected(artifact),
@@ -244,8 +245,19 @@ class SnapshotView:
             "reason": item.get("reason"),
         }
 
-    def section(self, name: str) -> dict[str, object]:
-        return self.summary.get(name, {})  # type: ignore[return-value]
+    def section(self, name: str) -> dict[str, Any]:
+        return self.summary.get(name, {})
+
+
+def like_for_like(old: SnapshotView, new: SnapshotView, artifacts: Sequence[str]) -> bool:
+    """Whether both sides collected the same evidence, and collected any at all.
+
+    Evidence one side has and the other does not cannot support a comparison,
+    and neither can evidence no side has.
+    """
+    if any(old.collected(artifact) != new.collected(artifact) for artifact in artifacts):
+        return False
+    return any(old.collected(artifact) for artifact in artifacts)
 
 
 @dataclass
@@ -275,29 +287,30 @@ class CategoryBuilder:
                 "new": self.new.health_state(artifact),
             }
 
+        if like_for_like(self.old, self.new, artifacts):
+            self.comparable_scopes += 1
+            return True
+
         asymmetric = [
             artifact
             for artifact in artifacts
             if self.old.collected(artifact) != self.new.collected(artifact)
         ]
-        if asymmetric:
-            for artifact in asymmetric:
-                side = "new" if self.new.collected(artifact) else "old"
-                missing = self.old if side == "new" else self.new
-                self.unknown.append(
-                    {
-                        "scope": name,
-                        "artifacts": [artifact],
-                        "reason": (
-                            f"{artifact} was collected in the {side} snapshot only "
-                            f"({missing.health_state(artifact)['reason']}), so this scope "
-                            "is unknown rather than unchanged"
-                        ),
-                    }
-                )
-            return False
-
-        if not any(self.old.collected(artifact) for artifact in artifacts):
+        for artifact in asymmetric:
+            side = "new" if self.new.collected(artifact) else "old"
+            missing = self.old if side == "new" else self.new
+            self.unknown.append(
+                {
+                    "scope": name,
+                    "artifacts": [artifact],
+                    "reason": (
+                        f"{artifact} was collected in the {side} snapshot only "
+                        f"({missing.health_state(artifact)['reason']}), so this scope "
+                        "is unknown rather than unchanged"
+                    ),
+                }
+            )
+        if not asymmetric:
             self.unknown.append(
                 {
                     "scope": name,
@@ -305,10 +318,7 @@ class CategoryBuilder:
                     "reason": "not collected in either snapshot, so this scope is unknown",
                 }
             )
-            return False
-
-        self.comparable_scopes += 1
-        return True
+        return False
 
     def note_unknown(self, scope: str, artifacts: Sequence[str], reason: str) -> None:
         self.unknown.append({"scope": scope, "artifacts": list(artifacts), "reason": reason})
@@ -395,8 +405,8 @@ def diff_ssh(old: SnapshotView, new: SnapshotView) -> dict[str, object]:
         builder.extend(
             diff_entries(
                 "authorized_key",
-                {key["fingerprint"]: key for key in old_keys.get("keys", [])},  # type: ignore[union-attr]
-                {key["fingerprint"]: key for key in new_keys.get("keys", [])},  # type: ignore[union-attr]
+                {key["fingerprint"]: key for key in old_keys.get("keys", [])},
+                {key["fingerprint"]: key for key in new_keys.get("keys", [])},
                 ("type", "bits", "comment"),
             )
         )
@@ -412,10 +422,10 @@ def diff_ssh(old: SnapshotView, new: SnapshotView) -> dict[str, object]:
     if builder.scope("sshd_config", ["sshd_config.txt", "sshd_config_d.txt"]):
         old_config = old.section("sshd_effective_config")
         new_config = new.section("sshd_effective_config")
-        old_values = old_config.get("effective_values", {})  # type: ignore[union-attr]
-        new_values = new_config.get("effective_values", {})  # type: ignore[union-attr]
-        old_sources = old_config.get("value_sources", {})  # type: ignore[union-attr]
-        new_sources = new_config.get("value_sources", {})  # type: ignore[union-attr]
+        old_values = old_config.get("effective_values", {})
+        new_values = new_config.get("effective_values", {})
+        old_sources = old_config.get("value_sources", {})
+        new_sources = new_config.get("value_sources", {})
         for directive in SSHD_DIRECTIVES:
             before = old_values.get(directive)
             after = new_values.get(directive)
@@ -435,8 +445,8 @@ def diff_ssh(old: SnapshotView, new: SnapshotView) -> dict[str, object]:
             )
 
     if builder.scope("sshd_config_drop_ins", ["sshd_config_d_ls.txt"]):
-        old_order = old.section("sshd_effective_config").get("drop_in_order", [])  # type: ignore[union-attr]
-        new_order = new.section("sshd_effective_config").get("drop_in_order", [])  # type: ignore[union-attr]
+        old_order = old.section("sshd_effective_config").get("drop_in_order", [])
+        new_order = new.section("sshd_effective_config").get("drop_in_order", [])
         builder.extend(
             diff_entries(
                 "sshd_config_drop_in",
@@ -478,7 +488,7 @@ def diff_listening_services(old: SnapshotView, new: SnapshotView) -> dict[str, o
 def listening_map(section: dict[str, object]) -> dict[str, dict[str, object]]:
     services: dict[str, dict[str, object]] = {}
     for exposure in ("public", "loopback"):
-        for item in section.get(f"{exposure}_services", []):  # type: ignore[union-attr]
+        for item in section.get(f"{exposure}_services", []):
             key = f"{item['proto']} {item['local']}"
             services[key] = {**item, "exposure": exposure}
     return services
@@ -568,15 +578,15 @@ def diff_containers(old: SnapshotView, new: SnapshotView) -> dict[str, object]:
         builder.extend(
             diff_entries(
                 "published_port",
-                {port: {} for port in old_section.get("publicly_published_ports", [])},  # type: ignore[union-attr]
-                {port: {} for port in new_section.get("publicly_published_ports", [])},  # type: ignore[union-attr]
+                {port: {} for port in old_section.get("publicly_published_ports", [])},
+                {port: {} for port in new_section.get("publicly_published_ports", [])},
                 (),
             )
         )
         truncated = [
             side
             for side, section in (("old", old_section), ("new", new_section))
-            if section.get("containers_truncated")  # type: ignore[union-attr]
+            if section.get("containers_truncated")
         ]
         if truncated:
             builder.note_unknown(
@@ -604,7 +614,7 @@ def diff_containers(old: SnapshotView, new: SnapshotView) -> dict[str, object]:
         truncated = [
             side
             for side, section in (("old", old_section), ("new", new_section))
-            if section.get("images_truncated")  # type: ignore[union-attr]
+            if section.get("images_truncated")
         ]
         if truncated:
             builder.note_unknown(
@@ -630,14 +640,14 @@ def container_map(section: dict[str, object]) -> dict[str, dict[str, object]]:
     # and what it publishes takes part in the comparison.
     return {
         item["name"]: {"image": item["image"], "ports": item["ports"]}
-        for item in section.get("containers", [])  # type: ignore[union-attr]
+        for item in section.get("containers", [])
     }
 
 
 def image_map(section: dict[str, object]) -> dict[str, dict[str, object]]:
     return {
         f"{item['repository']}:{item['tag']}": {"image_id": item["image_id"]}
-        for item in section.get("images", [])  # type: ignore[union-attr]
+        for item in section.get("images", [])
     }
 
 
@@ -740,20 +750,22 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
     unknown: list[dict[str, object]] = []
     counters: list[dict[str, object]] = []
 
-    ssh_comparable = all(
-        old.collected(artifact) == new.collected(artifact) for artifact in SSH_LOG_ARTIFACTS
-    ) and any(old.collected(artifact) for artifact in SSH_LOG_ARTIFACTS)
-    if not ssh_comparable:
+    def comparable(scope: str, artifacts: Sequence[str], subject: str) -> bool:
+        if like_for_like(old, new, artifacts):
+            return True
         unknown.append(
             {
-                "scope": "ssh_activity",
-                "artifacts": list(SSH_LOG_ARTIFACTS),
-                "reason": "the SSH log artifacts were not collected the same way on both sides",
+                "scope": scope,
+                "artifacts": list(artifacts),
+                "reason": f"{subject} was not collected the same way on both sides",
             }
         )
+        return False
 
-    old_window = old.section("snapshot").get("journal_since")  # type: ignore[union-attr]
-    new_window = new.section("snapshot").get("journal_since")  # type: ignore[union-attr]
+    ssh_comparable = comparable("ssh_activity", SSH_LOG_ARTIFACTS, "the SSH log")
+
+    old_window = old.section("snapshot").get("journal_since")
+    new_window = new.section("snapshot").get("journal_since")
     old_ssh = old.section("ssh_summary")
     new_ssh = new.section("ssh_summary")
     for name in WINDOWED_SSH_COUNTERS:
@@ -761,8 +773,8 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
             counter_entry(
                 name=name,
                 measure="windowed_count",
-                old_value=old_ssh.get(name),  # type: ignore[union-attr]
-                new_value=new_ssh.get(name),  # type: ignore[union-attr]
+                old_value=old_ssh.get(name),
+                new_value=new_ssh.get(name),
                 old_window=old_window,
                 new_window=new_window,
                 comparable=ssh_comparable,
@@ -770,23 +782,15 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
             )
         )
 
-    log_comparable = old.collected("fail2ban-log.txt") == new.collected("fail2ban-log.txt") and old.collected(
-        "fail2ban-log.txt"
+    log_comparable = comparable(
+        "fail2ban_ban_events", ["fail2ban-log.txt"], "the fail2ban log"
     )
-    if not log_comparable:
-        unknown.append(
-            {
-                "scope": "fail2ban_ban_events",
-                "artifacts": ["fail2ban-log.txt"],
-                "reason": "the fail2ban log was not collected the same way on both sides",
-            }
-        )
     counters.append(
         counter_entry(
             name="aggregate_ban_event_count",
             measure="log_derived_count",
-            old_value=old.section("fail2ban").get("aggregate_ban_event_count"),  # type: ignore[union-attr]
-            new_value=new.section("fail2ban").get("aggregate_ban_event_count"),  # type: ignore[union-attr]
+            old_value=old.section("fail2ban").get("aggregate_ban_event_count"),
+            new_value=new.section("fail2ban").get("aggregate_ban_event_count"),
             old_window=None,
             new_window=None,
             comparable=log_comparable,
@@ -794,23 +798,15 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
         )
     )
 
-    jail_comparable = old.collected("fail2ban-sshd.txt") == new.collected("fail2ban-sshd.txt") and old.collected(
-        "fail2ban-sshd.txt"
+    jail_comparable = comparable(
+        "fail2ban_jail", ["fail2ban-sshd.txt"], "the fail2ban jail status"
     )
-    if not jail_comparable:
-        unknown.append(
-            {
-                "scope": "fail2ban_jail",
-                "artifacts": ["fail2ban-sshd.txt"],
-                "reason": "the fail2ban jail status was not collected the same way on both sides",
-            }
-        )
     counters.append(
         counter_entry(
             name="sshd_banned_count",
             measure="gauge",
-            old_value=old.section("fail2ban").get("sshd_banned_count"),  # type: ignore[union-attr]
-            new_value=new.section("fail2ban").get("sshd_banned_count"),  # type: ignore[union-attr]
+            old_value=old.section("fail2ban").get("sshd_banned_count"),
+            new_value=new.section("fail2ban").get("sshd_banned_count"),
             old_window=None,
             new_window=None,
             comparable=jail_comparable,
@@ -824,10 +820,10 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
 def build_interval(old: SnapshotView, new: SnapshotView) -> tuple[dict[str, object], list[str]]:
     """State the gap the delta covers, because a delta without one invites guesses."""
     warnings: list[str] = []
-    old_date = old.section("snapshot").get("date_utc")  # type: ignore[union-attr]
-    new_date = new.section("snapshot").get("date_utc")  # type: ignore[union-attr]
-    old_time = parse_utc(old_date)  # type: ignore[arg-type]
-    new_time = parse_utc(new_date)  # type: ignore[arg-type]
+    old_date = old.section("snapshot").get("date_utc")
+    new_date = new.section("snapshot").get("date_utc")
+    old_time = parse_utc(old_date)
+    new_time = parse_utc(new_date)
     self_diff = old.path == new.path
 
     seconds: int | None = None
@@ -861,8 +857,8 @@ def build_interval(old: SnapshotView, new: SnapshotView) -> tuple[dict[str, obje
                 "the arguments may be swapped."
             )
 
-    old_host = old.section("snapshot").get("host")  # type: ignore[union-attr]
-    new_host = new.section("snapshot").get("host")  # type: ignore[union-attr]
+    old_host = old.section("snapshot").get("host")
+    new_host = new.section("snapshot").get("host")
     same_host = None if not (old_host and new_host) else old_host == new_host
     if same_host is False:
         warnings.append(
@@ -902,10 +898,10 @@ def diff_snapshots(old_dir: Path, new_dir: Path) -> dict[str, object]:
     }
     interval, warnings = build_interval(old, new)
 
-    change_count = sum(category["change_count"] for category in categories.values())  # type: ignore[misc]
+    change_count = sum(category["change_count"] for category in categories.values())
     regressions = [
         item
-        for item in categories["collection_health"]["changed"]  # type: ignore[index]
+        for item in categories["collection_health"]["changed"]
         if item.get("regression")
     ]
 
@@ -947,10 +943,10 @@ def snapshot_identity(view: SnapshotView) -> dict[str, object]:
         # The directory name, not its path: the delta records provenance without
         # also recording where the owner keeps their snapshots.
         "directory": view.path.name,
-        "host": snapshot.get("host"),  # type: ignore[union-attr]
-        "date_utc": snapshot.get("date_utc"),  # type: ignore[union-attr]
-        "journal_since": snapshot.get("journal_since"),  # type: ignore[union-attr]
-        "snapshot_version": snapshot.get("snapshot_version"),  # type: ignore[union-attr]
+        "host": snapshot.get("host"),
+        "date_utc": snapshot.get("date_utc"),
+        "journal_since": snapshot.get("journal_since"),
+        "snapshot_version": snapshot.get("snapshot_version"),
     }
 
 

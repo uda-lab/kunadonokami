@@ -48,8 +48,8 @@ require_safe_remote_tmp_path() {
 # Same restriction the collector applies, checked here so a bad spec fails
 # before anything is copied to the VPS.
 valid_since_spec() {
-  local spec="$1"
-  ((${#spec} <= 100)) && [[ "$spec" =~ ^[A-Za-z0-9@][A-Za-z0-9:+,./@_\ -]*$ ]]
+  local spec="$1" pattern='^[A-Za-z0-9@][A-Za-z0-9:+,./@_ -]*$'
+  ((${#spec} <= 100)) && [[ "$spec" =~ $pattern ]]
 }
 
 shell_quote() {

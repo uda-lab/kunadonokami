@@ -22,8 +22,8 @@ utc_now() {
 # specs need and require an alphanumeric or '@' first character, so the value
 # can never be read as an option by the commands it is passed to.
 valid_since_spec() {
-  local spec="$1"
-  ((${#spec} <= 100)) && [[ "$spec" =~ ^[A-Za-z0-9@][A-Za-z0-9:+,./@_\ -]*$ ]]
+  local spec="$1" pattern='^[A-Za-z0-9@][A-Za-z0-9:+,./@_ -]*$'
+  ((${#spec} <= 100)) && [[ "$spec" =~ $pattern ]]
 }
 
 INCLUDE_RAW_AUTH_LOG=0

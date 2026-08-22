@@ -1,6 +1,8 @@
-# command: sudo bash -o pipefail -lc docker ps -a --format "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}\t{{.CreatedAt}}" 2>&1 | head -n 200
+# command: sudo bash -o pipefail -lc out="$(docker ps -a --format "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}\t{{.CreatedAt}}" 2>&1)"; rc=$?; if [ "$rc" -ne 0 ]; then echo "docker_error_exit=$rc"; printf "%s\n" "$out"; exit "$rc"; fi; echo "total_containers=$(printf "%s" "$out" | grep -c . || true)"; echo "# containers"; printf "%s\n" "$out" | head -n 200
 # date_utc: 2026-05-20T00:00:00Z
 
+total_containers=3
+# containers
 web	nginx:1.25	Up 12 days	0.0.0.0:443->443/tcp, [::]:443->443/tcp	2026-04-01 00:00:00 +0000 UTC
 db	postgres:16	Up 12 days	127.0.0.1:5432->5432/tcp	2026-04-01 00:00:00 +0000 UTC
 batch	registry.example.invalid/batch:2026-04	Exited (0) 3 days ago		2026-04-02 00:00:00 +0000 UTC

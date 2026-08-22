@@ -267,7 +267,145 @@ class ReduceSnapshotTest(unittest.TestCase):
             containers = summary["containers"]
             self.assertFalse(containers["collected"])
             self.assertFalse(containers["docker_cli_present"])
-            self.assertEqual(containers["container_count"], 0)
+            # No count at all, rather than a zero that reads as "no containers".
+            self.assertIsNone(containers["container_count"])
+            self.assertIn("docker", containers["unavailable_reason"])
+
+    def write_artifact(self, snapshot: Path, name: str, body: str, exit_code: int) -> None:
+        """Replace an artifact and its recorded exit code in a snapshot copy."""
+        (snapshot / name).write_text(
+            f"# command: sudo bash -o pipefail -lc collector body | head -n 200\n"
+            f"# date_utc: 2026-05-20T00:00:00Z\n\n{body}\n",
+            encoding="utf-8",
+        )
+        status = snapshot / "collection-status.txt"
+        status.write_text(
+            status.read_text(encoding="utf-8").replace(f"0 {name}", f"{exit_code} {name}"),
+            encoding="utf-8",
+        )
+
+    def test_a_failed_collection_is_not_reported_as_an_empty_result(self) -> None:
+        """A docker CLI that cannot reach its daemon is not an empty inventory."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            self.write_artifact(
+                snapshot,
+                "docker-ps.txt",
+                "docker_error_exit=125\n"
+                "Cannot connect to the Docker daemon at unix:///var/run/docker.sock.",
+                125,
+            )
+            self.write_artifact(snapshot, "apt-upgradable.txt", "apt_error_exit=100", 100)
+            self.write_artifact(snapshot, "systemd-etc-ls.txt", "find: /etc/systemd/system", 1)
+
+            summary = reduce_snapshot(snapshot)
+            artifacts = {
+                item["name"]: item for item in summary["collection_health"]["artifacts"]
+            }
+            self.assertEqual(artifacts["docker-ps.txt"]["classification"], "unexpected_failure")
+
+            containers = summary["containers"]
+            self.assertFalse(containers["collected"])
+            self.assertIsNone(containers["container_count"])
+            self.assertIn("exit 125", containers["unavailable_reason"])
+            # The image listing succeeded on its own and keeps its count.
+            self.assertTrue(containers["images_collected"])
+            self.assertEqual(containers["image_count"], 3)
+
+            patch_state = summary["patch_state"]
+            self.assertFalse(patch_state["apt_collected"])
+            self.assertIsNone(patch_state["pending_upgrade_count"])
+            self.assertIsNone(patch_state["pending_security_upgrade_count"])
+            self.assertIn("exit 100", patch_state["unavailable_reason"])
+
+            units = summary["systemd_etc_units"]
+            self.assertFalse(units["collected"])
+            self.assertIsNone(units["entry_count"])
+            self.assertFalse(units["records_symlinks"])
+
+            # A failed apt collection cannot support a pending-updates finding.
+            titles = {finding["title"] for finding in summary["findings"]}
+            self.assertNotIn("Security updates are pending", titles)
+
+    def test_truncated_listings_report_the_collected_totals(self) -> None:
+        """apt sorts by name, so security updates can all sit past the bound."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            rows = "\n".join(
+                f"pkg{index:03d}/stable 1.0 amd64 [upgradable from: 0.9]"
+                for index in range(1, 201)
+            )
+            self.write_artifact(
+                snapshot,
+                "apt-upgradable.txt",
+                "unattended_upgrades_enabled=enabled\n"
+                "unattended_upgrades_active=active\n"
+                "total_upgradable=206\n"
+                "total_security_upgradable=1\n"
+                "# upgradable\n" + rows,
+                0,
+            )
+            containers = "\n".join(
+                f"c{index:03d}\timage:{index}\tUp 3 days\t\t2026-04-01 00:00:00 +0000 UTC"
+                for index in range(1, 201)
+            )
+            self.write_artifact(
+                snapshot, "docker-ps.txt", "total_containers=205\n# containers\n" + containers, 0
+            )
+
+            summary = reduce_snapshot(snapshot)
+            patch_state = summary["patch_state"]
+            self.assertEqual(patch_state["pending_upgrade_count"], 206)
+            # Not one -security line survived the bound, yet the count stands.
+            self.assertEqual(patch_state["pending_security_upgrade_count"], 1)
+            self.assertTrue(patch_state["pending_upgrade_counts_are_totals"])
+            self.assertTrue(patch_state["pending_upgrades_truncated"])
+            self.assertEqual(patch_state["listed_upgrade_count"], 200)
+
+            containers_summary = summary["containers"]
+            self.assertEqual(containers_summary["container_count"], 205)
+            self.assertTrue(containers_summary["container_count_is_total"])
+            self.assertTrue(containers_summary["containers_truncated"])
+            self.assertEqual(containers_summary["listed_container_count"], 200)
+
+            titles = {finding["title"] for finding in summary["findings"]}
+            self.assertIn("Security updates are pending", titles)
+
+    def test_a_bounded_listing_without_totals_is_a_lower_bound(self) -> None:
+        """Counts read off a listing that hit the bound cannot claim to be totals."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            rows = [
+                f"pkg{index:03d}/stable 1.0 amd64 [upgradable from: 0.9]"
+                for index in range(1, 199)
+            ]
+            rows += [
+                "openssl/stable-security 3.0 amd64 [upgradable from: 2.9]",
+                "openssh/stable-security 9.0 amd64 [upgradable from: 8.9]",
+            ]
+            self.write_artifact(
+                snapshot,
+                "apt-upgradable.txt",
+                "unattended_upgrades_enabled=enabled\n# upgradable\n" + "\n".join(rows),
+                0,
+            )
+
+            summary = reduce_snapshot(snapshot)
+            patch_state = summary["patch_state"]
+            self.assertEqual(patch_state["pending_upgrade_count"], 200)
+            self.assertEqual(patch_state["pending_security_upgrade_count"], 2)
+            self.assertFalse(patch_state["pending_upgrade_counts_are_totals"])
+            self.assertTrue(patch_state["pending_upgrades_truncated"])
+
+            evidence = next(
+                finding["evidence"]
+                for finding in summary["findings"]
+                if finding["title"] == "Security updates are pending"
+            )
+            self.assertIn("at least 2", evidence)
 
     def test_container_inventory(self) -> None:
         containers = reduce_snapshot(RFC3339_FIXTURE_DIR)["containers"]

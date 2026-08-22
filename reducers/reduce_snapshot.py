@@ -151,6 +151,10 @@ BOOT_ID_RE = re.compile(r"\b[0-9a-f]{32}\b")
 MIN_MODERN_RSA_BITS = 3072
 LEGACY_KEY_TYPES = frozenset({"dsa", "dss"})
 MAX_LISTED_UPGRADES = 50
+# The line bound the collector applies to its listings.
+BOUNDED_LISTING_LIMIT = 200
+# Classifications whose payload may be read as evidence.
+COLLECTED_CLASSIFICATIONS = frozenset({"ok", "empty_expected"})
 
 
 @dataclass
@@ -867,23 +871,52 @@ def parse_privileged_groups(snapshot_dir: Path) -> dict[str, object]:
 
 @dataclass
 class ArtifactBody:
-    """An artifact's payload plus the two reasons it may carry no payload."""
+    """An artifact's payload alongside the health verdict for its collection."""
 
     present: bool
     body: str
     missing_tool: str | None
+    classification: str
+    reason: str
+    exit_code: int | None
 
     @property
     def collected(self) -> bool:
-        return self.present and self.missing_tool is None
+        """Whether the payload may be read as evidence.
+
+        A file that exists is not the same as a collection that worked: a docker
+        CLI that cannot reach its daemon writes an error and exits nonzero, and
+        reading that as an empty inventory would turn a failure into a
+        reassuring answer.
+        """
+        return self.classification in COLLECTED_CLASSIFICATIONS
 
 
-def read_artifact(snapshot_dir: Path, name: str) -> ArtifactBody:
-    path = snapshot_dir / name
-    if not path.exists():
-        return ArtifactBody(present=False, body="", missing_tool=None)
-    body = strip_headers(read_text(path))
-    return ArtifactBody(present=True, body=body, missing_tool=detect_missing_tool(body))
+def read_artifact(
+    snapshot_dir: Path, name: str, health: dict[str, ArtifactHealth]
+) -> ArtifactBody:
+    item = health[name]
+    body = strip_headers(read_text(snapshot_dir / name)) if item.present else ""
+    return ArtifactBody(
+        present=item.present,
+        body=body,
+        missing_tool=item.missing_tool,
+        classification=item.classification,
+        reason=item.reason,
+        exit_code=item.exit_code,
+    )
+
+
+def resolve_count(total: int | None, listed: int) -> tuple[int, bool, bool]:
+    """Reconcile a recorded total with a bounded listing.
+
+    Returns the count to report, whether it is the true total, and whether the
+    listing was truncated. Without a recorded total, a listing that reaches the
+    collector's bound is assumed truncated rather than complete.
+    """
+    if total is None:
+        return listed, False, listed >= BOUNDED_LISTING_LIMIT
+    return total, True, total > listed
 
 
 def split_sections(body: str) -> dict[str, list[str]]:
@@ -915,11 +948,23 @@ def parse_key_values(lines: Iterable[str]) -> dict[str, str]:
 
 
 def unavailable_reason(artifact: ArtifactBody) -> str | None:
+    if artifact.collected:
+        return None
     if not artifact.present:
         return "artifact not collected by the snapshot's collector version"
     if artifact.missing_tool:
         return f"tool not installed on the host: {artifact.missing_tool}"
-    return None
+    exit_code = f" (exit {artifact.exit_code})" if artifact.exit_code is not None else ""
+    return f"collection failed: {artifact.reason}{exit_code}"
+
+
+def parse_int(value: str | None) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value.strip())
+    except ValueError:
+        return None
 
 
 def published_port_is_public(mapping: str) -> bool:
@@ -931,15 +976,28 @@ def published_port_is_public(mapping: str) -> bool:
     return not (host in {"127.0.0.1", "::1", "localhost"} or host.startswith("127."))
 
 
-def parse_containers(snapshot_dir: Path) -> dict[str, object]:
-    ps_artifact = read_artifact(snapshot_dir, "docker-ps.txt")
-    images_artifact = read_artifact(snapshot_dir, "docker-images.txt")
+def listing_rows(artifact: ArtifactBody, section: str) -> tuple[list[str], int | None]:
+    """Return a listing's rows and the total the collector counted for it."""
+    sections = split_sections(artifact.body)
+    rows = sections[section] if section in sections else sections[""]
+    totals = parse_key_values(sections.get("", []))
+    return rows, parse_int(totals.get(f"total_{section}"))
+
+
+def parse_containers(
+    snapshot_dir: Path, health: dict[str, ArtifactHealth]
+) -> dict[str, object]:
+    ps_artifact = read_artifact(snapshot_dir, "docker-ps.txt", health)
+    images_artifact = read_artifact(snapshot_dir, "docker-images.txt", health)
 
     containers: list[dict[str, object]] = []
     public_ports: list[str] = []
     running_count = 0
+    container_rows, container_total = ([], None)
+    image_rows, image_total = ([], None)
     if ps_artifact.collected:
-        for line in ps_artifact.body.splitlines():
+        container_rows, container_total = listing_rows(ps_artifact, "containers")
+        for line in container_rows:
             if not line.strip():
                 continue
             fields = line.split("\t")
@@ -965,7 +1023,8 @@ def parse_containers(snapshot_dir: Path) -> dict[str, object]:
 
     images: list[dict[str, str]] = []
     if images_artifact.collected:
-        for line in images_artifact.body.splitlines():
+        image_rows, image_total = listing_rows(images_artifact, "images")
+        for line in image_rows:
             if not line.strip():
                 continue
             fields = [field.strip() for field in line.split("\t")]
@@ -980,23 +1039,51 @@ def parse_containers(snapshot_dir: Path) -> dict[str, object]:
                 }
             )
 
+    # A count of zero from a failed collection would read as "no containers",
+    # so an unavailable inventory reports no count at all.
+    container_count: int | None
+    image_count: int | None
+    if ps_artifact.collected:
+        container_count, container_count_is_total, containers_truncated = resolve_count(
+            container_total, len(containers)
+        )
+    else:
+        container_count, container_count_is_total, containers_truncated = None, False, False
+    if images_artifact.collected:
+        image_count, image_count_is_total, images_truncated = resolve_count(
+            image_total, len(images)
+        )
+    else:
+        image_count, image_count_is_total, images_truncated = None, False, False
+
     return {
         "collected": ps_artifact.collected,
         "docker_cli_present": ps_artifact.missing_tool is None if ps_artifact.present else None,
         "unavailable_reason": unavailable_reason(ps_artifact),
-        "container_count": len(containers),
+        "container_count": container_count,
+        "container_count_is_total": container_count_is_total,
+        "listed_container_count": len(containers),
+        "containers_truncated": containers_truncated,
+        # Counted over the listed containers, so a lower bound once truncated.
         "running_container_count": running_count,
         "containers": containers,
         "publicly_published_ports": sorted(set(public_ports)),
-        "image_count": len(images),
+        "images_collected": images_artifact.collected,
+        "images_unavailable_reason": unavailable_reason(images_artifact),
+        "image_count": image_count,
+        "image_count_is_total": image_count_is_total,
+        "listed_image_count": len(images),
+        "images_truncated": images_truncated,
         "images": images,
     }
 
 
-def parse_patch_state(snapshot_dir: Path) -> dict[str, object]:
-    uptime_artifact = read_artifact(snapshot_dir, "uptime.txt")
-    reboot_artifact = read_artifact(snapshot_dir, "reboot-required.txt")
-    apt_artifact = read_artifact(snapshot_dir, "apt-upgradable.txt")
+def parse_patch_state(
+    snapshot_dir: Path, health: dict[str, ArtifactHealth]
+) -> dict[str, object]:
+    uptime_artifact = read_artifact(snapshot_dir, "uptime.txt", health)
+    reboot_artifact = read_artifact(snapshot_dir, "reboot-required.txt", health)
+    apt_artifact = read_artifact(snapshot_dir, "apt-upgradable.txt", health)
 
     boot_time = None
     uptime_text = None
@@ -1019,22 +1106,40 @@ def parse_patch_state(snapshot_dir: Path) -> dict[str, object]:
         ]
 
     pending_upgrades: list[dict[str, str]] = []
-    security_count = 0
+    listed_security_count = 0
     unattended_enabled = None
     unattended_active = None
+    total_upgradable: int | None = None
+    total_security: int | None = None
     if apt_artifact.collected:
         sections = split_sections(apt_artifact.body)
         values = parse_key_values(sections.get("", []))
         unattended_enabled = values.get("unattended_upgrades_enabled")
         unattended_active = values.get("unattended_upgrades_active")
+        total_upgradable = parse_int(values.get("total_upgradable"))
+        total_security = parse_int(values.get("total_security_upgradable"))
         for line in sections.get("upgradable", []):
             match = APT_UPGRADABLE_RE.match(line.strip())
             if not match:
                 continue
             suite = match.group("suite")
             if "-security" in suite:
-                security_count += 1
+                listed_security_count += 1
             pending_upgrades.append({"package": match.group("package"), "suite": suite})
+
+    # apt sorts by package name, so the security updates may sit entirely past
+    # the listing's boundary. The counts the collector took over the whole
+    # output are authoritative; the listed counts are only a lower bound.
+    upgrade_count, counts_are_totals, upgrades_truncated = resolve_count(
+        total_upgradable, len(pending_upgrades)
+    )
+    security_count = total_security if total_security is not None else listed_security_count
+
+    if not apt_artifact.collected:
+        upgrade_count = None
+        security_count = None
+        counts_are_totals = False
+        upgrades_truncated = False
 
     return {
         "uptime_collected": uptime_artifact.collected,
@@ -1044,8 +1149,11 @@ def parse_patch_state(snapshot_dir: Path) -> dict[str, object]:
         "reboot_required": reboot_required,
         "reboot_required_packages": reboot_packages,
         "apt_collected": apt_artifact.collected,
-        "pending_upgrade_count": len(pending_upgrades) if apt_artifact.collected else None,
-        "pending_security_upgrade_count": security_count if apt_artifact.collected else None,
+        "pending_upgrade_count": upgrade_count,
+        "pending_security_upgrade_count": security_count,
+        "pending_upgrade_counts_are_totals": counts_are_totals,
+        "listed_upgrade_count": len(pending_upgrades),
+        "pending_upgrades_truncated": upgrades_truncated,
         "pending_upgrades": pending_upgrades[:MAX_LISTED_UPGRADES],
         "unattended_upgrades_enabled": unattended_enabled,
         "unattended_upgrades_active": unattended_active,
@@ -1053,8 +1161,10 @@ def parse_patch_state(snapshot_dir: Path) -> dict[str, object]:
     }
 
 
-def parse_authorized_keys(snapshot_dir: Path) -> dict[str, object]:
-    artifact = read_artifact(snapshot_dir, "authorized-keys.txt")
+def parse_authorized_keys(
+    snapshot_dir: Path, health: dict[str, ArtifactHealth]
+) -> dict[str, object]:
+    artifact = read_artifact(snapshot_dir, "authorized-keys.txt", health)
     result: dict[str, object] = {
         "collected": artifact.collected,
         "unavailable_reason": unavailable_reason(artifact),
@@ -1115,8 +1225,10 @@ def legacy_authorized_keys(authorized_keys: dict[str, object]) -> list[dict[str,
     return legacy
 
 
-def parse_journal_coverage(snapshot_dir: Path, requested_since: str) -> dict[str, object]:
-    artifact = read_artifact(snapshot_dir, "journal-coverage.txt")
+def parse_journal_coverage(
+    snapshot_dir: Path, health: dict[str, ArtifactHealth], requested_since: str
+) -> dict[str, object]:
+    artifact = read_artifact(snapshot_dir, "journal-coverage.txt", health)
     non_evidence_note = (
         "An empty journal result for a period outside the retained range is not "
         "evidence that nothing happened."
@@ -1177,11 +1289,24 @@ def parse_journal_coverage(snapshot_dir: Path, requested_since: str) -> dict[str
     }
 
 
-def parse_systemd_etc_units(snapshot_dir: Path) -> dict[str, object]:
-    artifact = read_artifact(snapshot_dir, "systemd-etc-ls.txt")
+def parse_systemd_etc_units(
+    snapshot_dir: Path, health: dict[str, ArtifactHealth]
+) -> dict[str, object]:
+    artifact = read_artifact(snapshot_dir, "systemd-etc-ls.txt", health)
     symlinks: list[dict[str, str]] = []
     regular_files = 0
     untyped_entries = 0
+
+    if not artifact.collected:
+        return {
+            "collected": False,
+            "unavailable_reason": unavailable_reason(artifact),
+            "entry_count": None,
+            "regular_file_count": None,
+            "symlink_count": None,
+            "records_symlinks": False,
+            "enabled_unit_symlinks": [],
+        }
 
     for line in artifact.body.splitlines():
         stripped = line.strip()
@@ -1204,13 +1329,14 @@ def parse_systemd_etc_units(snapshot_dir: Path) -> dict[str, object]:
             untyped_entries += 1
 
     return {
-        "collected": artifact.collected,
+        "collected": True,
+        "unavailable_reason": None,
         "entry_count": len(symlinks) + regular_files + untyped_entries,
         "regular_file_count": regular_files,
         "symlink_count": len(symlinks),
         # Older snapshots listed regular files only, so their listing cannot be
         # read as evidence that no unit is enabled by symlink.
-        "records_symlinks": artifact.collected and untyped_entries == 0,
+        "records_symlinks": untyped_entries == 0,
         "enabled_unit_symlinks": symlinks,
     }
 
@@ -1283,11 +1409,18 @@ def build_findings(
         )
     pending_security = patch_state["pending_security_upgrade_count"]
     if isinstance(pending_security, int) and pending_security > 0:
+        # Without the collector's own totals the count comes from a bounded
+        # listing, so it can only be stated as a lower bound.
+        counted = (
+            f"{pending_security}"
+            if patch_state["pending_upgrade_counts_are_totals"]
+            else f"at least {pending_security}"
+        )
         findings.append(
             {
                 "severity": "low",
                 "title": "Security updates are pending",
-                "evidence": f"{pending_security} upgradable packages come from a -security suite.",
+                "evidence": f"{counted} upgradable packages come from a -security suite.",
                 "recommendation": "Apply pending security updates, or confirm unattended-upgrades is doing so.",
             }
         )
@@ -1317,6 +1450,7 @@ def build_findings(
 def reduce_snapshot(snapshot_dir: Path) -> dict[str, object]:
     status_map = parse_collection_status(read_text(snapshot_dir / "collection-status.txt"))
     health = [classify_artifact(snapshot_dir, name, status_map) for name in KNOWN_ARTIFACTS]
+    health_by_name = {item.name: item for item in health}
     meta = parse_meta(read_text(snapshot_dir / "meta.txt"))
     fail2ban, fail2ban_banned_sources = parse_fail2ban(snapshot_dir)
     ssh_summary = parse_ssh_summary(snapshot_dir, fail2ban_banned_sources)
@@ -1324,13 +1458,13 @@ def reduce_snapshot(snapshot_dir: Path) -> dict[str, object]:
     listening_services = parse_listening_services(snapshot_dir)
     firewall_posture = parse_firewall_posture(snapshot_dir, bool(fail2ban.get("enabled")))
     privileged_groups = parse_privileged_groups(snapshot_dir)
-    containers = parse_containers(snapshot_dir)
-    patch_state = parse_patch_state(snapshot_dir)
-    authorized_keys = parse_authorized_keys(snapshot_dir)
-    systemd_etc_units = parse_systemd_etc_units(snapshot_dir)
+    containers = parse_containers(snapshot_dir, health_by_name)
+    patch_state = parse_patch_state(snapshot_dir, health_by_name)
+    authorized_keys = parse_authorized_keys(snapshot_dir, health_by_name)
+    systemd_etc_units = parse_systemd_etc_units(snapshot_dir, health_by_name)
     # Snapshots taken before --since existed carry no spec and used seven days.
     journal_since = meta.get("journal_since") or DEFAULT_JOURNAL_SINCE
-    journal_coverage = parse_journal_coverage(snapshot_dir, journal_since)
+    journal_coverage = parse_journal_coverage(snapshot_dir, health_by_name, journal_since)
 
     findings = build_findings(
         ssh_summary=ssh_summary,

@@ -209,9 +209,9 @@ so the sanitised profile keeps it.
 | Field | Class | Agent-sanitised |
 | --- | --- | --- |
 | `keys[].fingerprint` | sensitive | pseudonymised, `key-1` |
-| `keys[].comment` | sensitive | replaced, `key-1-comment` |
+| `keys[].comment` | sensitive | pseudonymised, `key-comment-1` |
 | `keys[].bits`, `type` | kept | kept |
-| `path`, `owner` | sensitive | the account inside them is pseudonymised |
+| `path`, `owner` | sensitive | the account and group named in them are pseudonymised |
 | `mode`, `mtime`, `size`, `key_count`, `file_present` | kept | kept |
 
 Key material is never collected anywhere in this repository. A fingerprint still
@@ -219,6 +219,13 @@ identifies a key and a comment usually names a person or a machine, so both go;
 the key's type and length stay, because "RSA 2048-bit" is the finding. The
 mtime stays: an `authorized_keys` untouched across the reviewed window is the
 strongest evidence in the artifact that no key was added.
+
+Comments are numbered in their own right rather than after the key they sit on,
+so that two comments on one fingerprint — the two sides of a comment that
+changed between snapshots — stay two comments rather than collapsing into
+"changed from X to X". The account is read from the path and from the owner as
+well as from the login records, because a file collected with sudo can belong
+to an account that appears nowhere else in the summary.
 
 ### `systemd_etc_units`
 
@@ -297,6 +304,14 @@ would undo the work. Two documents sanitised in separate runs therefore do not
 share a numbering: `source-1` in a delta is not `source-1` in the summary. To
 compare across documents, sanitise on a private machine and match by hand, or
 compare the private artifacts and hand over only the conclusion.
+
+Only values are rewritten. A field name is structure, never an identifier, and
+renaming one would delete a schema-required field the moment a host, a snapshot
+directory, or an account happened to be called `snapshot` or `old`. A pseudonym
+is also never allowed to read as one of the values it replaces: a host really
+called `host-1` gets a different label, and where the label's own wording is
+one of those values — a snapshot directory called `snapshot` — the tool falls
+back to a neutral `redactedN`.
 
 The tool refuses to emit a document in which a value it registered survives, so
 a field it fails to cover is loud rather than silent.

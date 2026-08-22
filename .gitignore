@@ -7,7 +7,11 @@ kunadonokami-snapshot-*/
 kunadonokami-snapshot-*.tar.gz
 
 # Local policy overrides should not be committed to the public repository.
+# A real baseline names addresses, key fingerprints, services, and accounts, so
+# it is local by definition. "*.local" does not cover "host.local.yml".
 *.local
+policies/*.local.yml
+policies/*.local.yaml
 *.tmp
 
 # Editor and OS noise.

@@ -1,10 +1,65 @@
 # Example policy only. Do not put real local infrastructure assumptions in the public repository.
+#
+# The baseline sections below are commented out because a filled-in baseline
+# names real addresses, keys, services, and accounts. Keep a real one beside this
+# file as policies/<host>.local.yml, which .gitignore covers, and pass it with
+# `scripts/reduce-security-snapshot.py --policy policies/<host>.local.yml`.
 
 ssh:
   expected_public_port: 22
   permit_password_authentication: false
   permit_root_login: false
   allowed_interactive_users: []
+
+  # Accepted logins from anywhere else become findings. Entries are addresses,
+  # hostnames as the log records them, or CIDR networks.
+  # known_source_addresses:
+  #   - 203.0.113.10
+  #   - jump.example.invalid
+  # known_source_networks:
+  #   - 198.51.100.0/24
+  #   - 2001:db8:1::/48
+
+  # Fingerprints as `ssh-keygen -lf authorized_keys` prints them. The SHA256:
+  # prefix is optional. An accepted key outside this list becomes a finding.
+  # authorized_key_fingerprints:
+  #   - SHA256:AAAAexamplefingerprintnotarealkey0000000000
+  #   - AAAAexamplesecondfingerprint00000000000000
+
+listening:
+  # Any listening socket matching no entry becomes a finding. An entry matches a
+  # service when every field it states matches: proto and port compare exactly,
+  # and process compares against the name `ss` recorded. Omit a field to leave it
+  # unconstrained; a service whose process the snapshot did not record can only
+  # match an entry that names no process.
+  # expected_services:
+  #   - proto: tcp
+  #     port: 22
+  #     process: sshd
+  #   - proto: tcp
+  #     port: 443
+  #     process: nginx
+
+containers:
+  # Any container matching no entry becomes a finding. `name` and `image` are
+  # fnmatch patterns (`*`, `?`, `[seq]`), compared case-sensitively, and an entry
+  # may state either or both. A bare string entry matches the name or the image.
+  # expected:
+  #   - name: web
+  #     image: nginx:*
+  #   - image: registry.example.invalid/batch:*
+  #   - db
+
+accounts:
+  # Accounts with a login shell, and accounts in a root-equivalent group, that
+  # are not listed here become findings. The snapshot records group membership
+  # for the collector user alone, so the sudo baseline speaks for that account
+  # only and says so.
+  # expected_interactive_users:
+  #   - root
+  #   - deployer
+  # expected_sudo_users:
+  #   - deployer
 
 noise_handling:
   collapse_preauth: true
@@ -22,4 +77,9 @@ severity:
   password_authentication_enabled: high
   root_login_enabled: high
   unknown_public_listening_service: medium
+  unknown_loopback_listening_service: low
+  unknown_authorized_key: high
+  unknown_container: medium
+  unknown_interactive_user: medium
+  unknown_sudo_user: high
   high_volume_preauth_noise_only: info

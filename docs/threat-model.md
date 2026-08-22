@@ -99,3 +99,9 @@ Keep private:
 - suppression rules,
 - normal traffic baseline,
 - exact response thresholds.
+
+The reducer reads such a baseline when it is given one with `--policy`, and the
+findings it derives quote the very items listed above. That file belongs beside
+the synthetic example as `policies/*.local.yml`, which is gitignored, and its
+findings belong to the private-reduced profile rather than to any agent-facing
+sanitised output.

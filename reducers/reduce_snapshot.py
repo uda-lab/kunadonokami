@@ -57,7 +57,7 @@ TARGET_DIRECTIVES = {
 
 SSH_LINE_RE = re.compile(
     r"^(?P<timestamp>(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d\d:\d\d:\d\d)|"
-    r"(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d{4})))\s+"
+    r"(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)))\s+"
     r"(?P<host>\S+)\s+(?P<identifier>[\w.@-]+)(?:\[(?P<pid>\d+)\])?:\s+(?P<message>.*)$"
 )
 ACCEPTED_RE = re.compile(

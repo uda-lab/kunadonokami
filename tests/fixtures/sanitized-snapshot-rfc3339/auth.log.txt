@@ -1,0 +1,15 @@
+# command: sudo journalctl --identifier sshd --identifier sudo --identifier sshd-session --since 7 days ago --no-pager --output short-iso --utc
+# date_utc: 2026-05-20T00:00:00Z
+
+2026-05-18T00:00:01+00:00 sanitized-host sshd-session[1001]: Accepted publickey for deployer from source-a.example.invalid port 50100 ssh2: ED25519 SHA256:sanitized
+2026-05-18T00:00:01+00:00 sanitized-host sshd-session[1001]: pam_unix(sshd:session): session opened for user deployer(uid=1000) by deployer(uid=0)
+2026-05-18T00:00:02+00:00 sanitized-host sshd-session[1002]: User root from source-b.example.invalid not allowed because not listed in AllowUsers
+2026-05-18T00:00:02+00:00 sanitized-host sshd-session[1002]: Connection reset by invalid user root source-b.example.invalid port 50200 [preauth]
+2026-05-18T00:00:03+00:00 sanitized-host sshd-session[1003]: Invalid user admin from source-c.example.invalid port 50300
+2026-05-18T00:00:03+00:00 sanitized-host sshd-session[1003]: Disconnected from invalid user admin source-c.example.invalid port 50300 [preauth]
+2026-05-18T00:00:04+00:00 sanitized-host sshd-session[1004]: error: kex_exchange_identification: read: Connection reset by peer
+2026-05-18T00:00:04+00:00 sanitized-host sshd-session[1004]: Connection reset by source-d.example.invalid port 50400
+2026-05-18T00:00:05+00:00 sanitized-host sshd-session[1005]: lastlog_openseek: Couldn't stat /var/log/lastlog: No such file or directory
+2026-05-18T00:00:06+00:00 sanitized-host sshd-session[1006]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=source-e.example.invalid user=root
+2026-05-18T00:00:07+00:00 sanitized-host sshd[900]: Timeout before authentication for connection from source-f.example.invalid to 203.0.113.10, pid = 1007
+2026-05-18T00:01:00+00:00 sanitized-host sudo[1100]: pam_unix(sudo:session): session opened for user root(uid=0) by deployer(uid=1000)

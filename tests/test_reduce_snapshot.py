@@ -10,10 +10,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sanitized-snapshot-issue6"
+RFC3339_FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sanitized-snapshot-rfc3339"
 
 sys.path.insert(0, str(REPO_ROOT))
 
-from reducers.reduce_snapshot import reduce_snapshot
+from reducers.reduce_snapshot import SSH_LINE_RE, reduce_snapshot
 
 
 class ReduceSnapshotTest(unittest.TestCase):
@@ -53,6 +54,45 @@ class ReduceSnapshotTest(unittest.TestCase):
         self.assertEqual(summary["listening_services"]["public_bind_count"], 2)
         self.assertEqual(len(summary["listening_services"]["desktop_profile_observations"]), 1)
         self.assertEqual(summary["privileged_groups"]["root_equivalent_groups"], ["sudo", "docker"])
+
+    def test_ssh_line_re_accepts_journalctl_short_iso_offsets(self) -> None:
+        """journalctl --output short-iso --utc emits RFC 3339 offsets with a colon."""
+        message = "sshd-session[1001]: Accepted publickey for deployer from host port 50100 ssh2"
+        for stamp in ("2026-05-18T00:00:01+00:00", "2026-05-18T00:00:01+0000",
+                      "2026-05-18T00:00:01Z", "2026-05-18T09:00:01+09:00"):
+            with self.subTest(stamp=stamp):
+                match = SSH_LINE_RE.match(f"{stamp} sanitized-host {message}")
+                self.assertIsNotNone(match)
+                self.assertEqual(match.group("timestamp"), stamp)
+
+    def test_reduce_snapshot_rfc3339_fixture(self) -> None:
+        """A snapshot in the collector's real output format must yield real counts."""
+        summary = reduce_snapshot(RFC3339_FIXTURE_DIR)
+        ssh_summary = summary["ssh_summary"]
+
+        self.assertEqual(
+            ssh_summary["source_artifacts_used"],
+            ["journal-ssh.txt", "auth.log.txt"],
+        )
+        self.assertEqual(ssh_summary["deduplicated_event_count"], 11)
+        self.assertEqual(ssh_summary["accepted_login_count"], 1)
+        self.assertEqual(
+            ssh_summary["accepted_login_methods"],
+            [{"method": "publickey", "count": 1}],
+        )
+        self.assertEqual(
+            ssh_summary["accepted_login_key_types"],
+            [{"key_type": "ed25519", "count": 1}],
+        )
+        self.assertEqual(ssh_summary["accepted_logins"][0]["username"], "deployer")
+        self.assertEqual(ssh_summary["failed_auth_count"], 1)
+        self.assertEqual(ssh_summary["invalid_user_count"], 1)
+        self.assertEqual(ssh_summary["root_auth_attempt_count"], 2)
+        self.assertEqual(ssh_summary["preauth_disconnect_count"], 2)
+        self.assertEqual(ssh_summary["protocol_error_count"], 1)
+        self.assertEqual(
+            ssh_summary["accepted_login_sources_overlapping_fail2ban_bans"]["count"], 1
+        )
 
     def test_cli_writes_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

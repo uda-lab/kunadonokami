@@ -269,6 +269,45 @@ class UnknownRatherThanUnchangedTest(unittest.TestCase):
             self.assertEqual(ssh["changed"], [])
             self.assertEqual({item["scope"] for item in ssh["unknown"]}, {"authorized_keys"})
 
+    def test_a_scope_missing_one_required_input_on_both_sides_is_unknown(self) -> None:
+        """An effective config read without the drop-ins is not the same value."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshots = []
+            for name, source in (("old", OLD_FIXTURE), ("new", NEW_FIXTURE)):
+                snapshot = copy_snapshot(tmpdir, source, name)
+                (snapshot / "sshd_config_d.txt").write_text(
+                    "# command: sudo bash -o pipefail -lc cat /etc/ssh/sshd_config.d/*.conf\n"
+                    "# date_utc: 2026-06-03T00:00:00Z\n\n"
+                    "cat: /etc/ssh/sshd_config.d: Permission denied\n",
+                    encoding="utf-8",
+                )
+                rewrite(
+                    snapshot / "collection-status.txt",
+                    "0 sshd_config_d.txt",
+                    "1 sshd_config_d.txt",
+                )
+                snapshots.append(snapshot)
+
+            ssh = diff_snapshots(*snapshots)["categories"]["ssh"]
+
+            # Both main configs are identical, so the drop-in that reverses
+            # PermitRootLogin is the whole difference, and neither snapshot
+            # could read it. The scope has to say so rather than stay silent.
+            self.assertEqual(changes(ssh["changed"], "sshd_config"), {})
+            reason = next(
+                item["reason"] for item in ssh["unknown"] if item["scope"] == "sshd_config"
+            )
+            self.assertIn("sshd_config_d.txt", reason)
+            self.assertIn("cannot speak for it", reason)
+
+    def test_alternative_firewall_sources_survive_an_absent_tool(self) -> None:
+        """A host without ufw is not a host whose firewall cannot be compared."""
+        firewall = diff_snapshots(OLD_FIXTURE, OLD_FIXTURE)["categories"]["firewall"]
+
+        self.assertFalse(firewall["evidence"]["ufw-status.txt"]["old"]["collected"])
+        self.assertEqual(firewall["unknown"], [])
+        self.assertEqual(firewall["status"], "unchanged")
+
     def test_an_older_snapshot_format_reports_what_it_cannot_speak_to(self) -> None:
         delta = diff_snapshots(LEGACY_FIXTURE, OLD_FIXTURE)
         categories = delta["categories"]

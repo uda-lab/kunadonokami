@@ -249,15 +249,26 @@ class SnapshotView:
         return self.summary.get(name, {})
 
 
-def like_for_like(old: SnapshotView, new: SnapshotView, artifacts: Sequence[str]) -> bool:
-    """Whether both sides collected the same evidence, and collected any at all.
+def like_for_like(
+    old: SnapshotView, new: SnapshotView, artifacts: Sequence[str], sources: str = "all_required"
+) -> bool:
+    """Whether both sides collected the same evidence, and enough of it.
 
-    Evidence one side has and the other does not cannot support a comparison,
-    and neither can evidence no side has.
+    Evidence one side has and the other does not cannot support a comparison.
+    Beyond that, what "enough" means depends on how the artifacts relate.
+    Under "all_required" every artifact contributes something the others cannot
+    stand in for: an effective sshd_config read without the drop-ins is not the
+    same value, so one artifact missing from both sides still leaves the scope
+    unknown. Under "alternative_sources" the artifacts are interchangeable
+    views of one thing - a host runs nftables or ufw or neither - and any one
+    of them collected on both sides is a like-for-like basis.
     """
     if any(old.collected(artifact) != new.collected(artifact) for artifact in artifacts):
         return False
-    return any(old.collected(artifact) for artifact in artifacts)
+    collected = [artifact for artifact in artifacts if old.collected(artifact)]
+    if sources == "alternative_sources":
+        return bool(collected)
+    return len(collected) == len(artifacts)
 
 
 @dataclass
@@ -273,13 +284,13 @@ class CategoryBuilder:
     evidence: dict[str, dict[str, object]] = field(default_factory=dict)
     comparable_scopes: int = 0
 
-    def scope(self, name: str, artifacts: Sequence[str]) -> bool:
+    def scope(self, name: str, artifacts: Sequence[str], sources: str = "all_required") -> bool:
         """Decide whether a scope can be compared, recording why when it cannot.
 
         A scope backed by an artifact one side collected and the other did not
-        is unknown: the absent side may simply never have looked. A scope no
-        side collected is unknown for the same reason. Only a like-for-like
-        evidence base supports the word "unchanged".
+        is unknown: the absent side may simply never have looked. A scope whose
+        required evidence neither side collected is unknown for the same reason.
+        Only a like-for-like evidence base supports the word "unchanged".
         """
         for artifact in artifacts:
             self.evidence[artifact] = {
@@ -287,7 +298,7 @@ class CategoryBuilder:
                 "new": self.new.health_state(artifact),
             }
 
-        if like_for_like(self.old, self.new, artifacts):
+        if like_for_like(self.old, self.new, artifacts, sources):
             self.comparable_scopes += 1
             return True
 
@@ -310,12 +321,32 @@ class CategoryBuilder:
                     ),
                 }
             )
-        if not asymmetric:
+        if asymmetric:
+            return False
+
+        missing_from_both = [
+            artifact for artifact in artifacts if not self.old.collected(artifact)
+        ]
+        if sources == "alternative_sources" or len(missing_from_both) == len(artifacts):
             self.unknown.append(
                 {
                     "scope": name,
                     "artifacts": list(artifacts),
                     "reason": "not collected in either snapshot, so this scope is unknown",
+                }
+            )
+        else:
+            # The artifacts that did arrive cannot stand in for the one that did
+            # not, so what they agree on is not the value being compared.
+            self.unknown.append(
+                {
+                    "scope": name,
+                    "artifacts": missing_from_both,
+                    "reason": (
+                        f"{', '.join(missing_from_both)} was not collected in either snapshot, "
+                        "and the rest of this scope's evidence cannot speak for it, so the "
+                        "scope is unknown rather than unchanged"
+                    ),
                 }
             )
         return False
@@ -531,7 +562,7 @@ def diff_firewall(old: SnapshotView, new: SnapshotView) -> dict[str, object]:
     builder = CategoryBuilder(old, new)
 
     posture_artifacts = ["nft-list-ruleset.txt", "ufw-status.txt", "iptables-save.txt"]
-    if builder.scope("firewall_posture", posture_artifacts):
+    if builder.scope("firewall_posture", posture_artifacts, sources="alternative_sources"):
         old_posture = old.section("firewall_posture")
         new_posture = new.section("firewall_posture")
         for name in FIREWALL_POSTURE_FIELDS:
@@ -750,8 +781,10 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
     unknown: list[dict[str, object]] = []
     counters: list[dict[str, object]] = []
 
-    def comparable(scope: str, artifacts: Sequence[str], subject: str) -> bool:
-        if like_for_like(old, new, artifacts):
+    def comparable(
+        scope: str, artifacts: Sequence[str], subject: str, sources: str = "all_required"
+    ) -> bool:
+        if like_for_like(old, new, artifacts, sources):
             return True
         unknown.append(
             {
@@ -762,7 +795,11 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
         )
         return False
 
-    ssh_comparable = comparable("ssh_activity", SSH_LOG_ARTIFACTS, "the SSH log")
+    # The reducer reads whichever of these units the host logs to, so one of
+    # them is a basis and none of them is not.
+    ssh_comparable = comparable(
+        "ssh_activity", SSH_LOG_ARTIFACTS, "the SSH log", sources="alternative_sources"
+    )
 
     old_window = old.section("snapshot").get("journal_since")
     new_window = new.section("snapshot").get("journal_since")

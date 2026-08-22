@@ -701,6 +701,76 @@ class PolicyBaselineTest(unittest.TestCase):
                 self.assertIn(item, reported)
         self.assertEqual(summary["policy_baseline"]["cannot_determine_sections"], [])
 
+    def test_a_failed_ssh_log_does_not_feed_the_baseline(self) -> None:
+        """One healthy log does not vouch for the events in a failed sibling."""
+        planted = (
+            "2026-05-19T00:00:03+00:00 sanitized-host sshd-session[1099]: Accepted "
+            "publickey for deployer from source-z.example.invalid port 50999 ssh2: ED25519"
+        )
+        policy = load_policy(POLICY_FIXTURE_DIR / "matching-rfc3339.yml")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            auth_log = snapshot / "auth.log.txt"
+            auth_log.write_text(
+                auth_log.read_text(encoding="utf-8") + planted + "\n", encoding="utf-8"
+            )
+
+            # Collected cleanly, the same event is compared and violates.
+            summary = reduce_snapshot(snapshot, policy=policy)
+            section = summary["policy_baseline"]["sections"][0]
+            self.assertEqual(section["violation_count"], 1)
+            self.assertFalse(section["evidence_is_lower_bound"])
+            self.assertIn(
+                "source-z.example.invalid",
+                " ".join(finding["title"] for finding in summary["findings"]),
+            )
+
+            # Recorded as a failed collection, it stops being baseline evidence.
+            status = snapshot / "collection-status.txt"
+            status.write_text(
+                status.read_text(encoding="utf-8").replace("0 auth.log.txt", "1 auth.log.txt"),
+                encoding="utf-8",
+            )
+            summary = reduce_snapshot(snapshot, policy=policy)
+            section = summary["policy_baseline"]["sections"][0]
+
+            self.assertEqual(section["status"], "evaluated")
+            self.assertEqual(section["violation_count"], 0)
+            self.assertTrue(section["evidence_is_lower_bound"])
+            self.assertIn("auth.log.txt", section["note"])
+            self.assertNotIn(
+                "source-z.example.invalid",
+                " ".join(finding["title"] for finding in summary["findings"]),
+            )
+            # The event still exists, and the SSH counters still report it: only
+            # the baseline declines to compare it.
+            self.assertEqual(summary["ssh_summary"]["accepted_login_count"], 2)
+
+    def test_no_healthy_ssh_log_leaves_the_source_baseline_undetermined(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            status = snapshot / "collection-status.txt"
+            body = status.read_text(encoding="utf-8")
+            for name in ("journal-ssh.txt", "journal-sshd.txt", "auth.log.txt"):
+                body = body.replace(f"0 {name}", f"1 {name}")
+            status.write_text(body, encoding="utf-8")
+
+            summary = reduce_snapshot(
+                snapshot, policy=load_policy(POLICY_FIXTURE_DIR / "violating-rfc3339.yml")
+            )
+            section = summary["policy_baseline"]["sections"][0]
+
+            self.assertEqual(section["section"], "ssh.known_source_addresses")
+            self.assertEqual(section["status"], "cannot_determine")
+            self.assertEqual(section["violation_count"], 0)
+            self.assertNotIn(
+                "source-a.example.invalid",
+                " ".join(finding["title"] for finding in summary["findings"]),
+            )
+
     def test_a_network_covers_the_addresses_inside_it(self) -> None:
         """CIDR entries match by containment; anything else matches literally."""
         with tempfile.TemporaryDirectory() as tmpdir:

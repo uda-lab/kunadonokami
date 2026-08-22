@@ -516,6 +516,9 @@ def parse_ssh_summary(snapshot_dir: Path, fail2ban_banned_sources: set[str]) -> 
                     "username": user,
                     "source": source,
                     "port": accepted.group("port"),
+                    # Which artifact the event was read from, so a reader of the
+                    # login can weigh it against that artifact's collection health.
+                    "source_artifact": event["source_artifact"],
                     **({"key_type": key_type.lower()} if key_type else {}),
                 }
             )
@@ -1504,14 +1507,31 @@ def collect_baseline_evidence(
     artifact the snapshot never collected has to report that it could not be
     evaluated rather than that nothing was out of place.
     """
+    # A log that failed halfway is still readable, and the ssh_summary counters
+    # read it. A baseline must not: an event from a partially written artifact
+    # would either raise a violation the host never saw, or let a failed log
+    # stand in for a clean comparison. The baseline reads the artifacts that
+    # collected cleanly, and says so when the others held events too.
     ssh_logs_collected = [name for name in SSH_LOG_ARTIFACTS if artifact_collected(health, name)]
+    ssh_logs_failed = [name for name in SSH_LOG_ARTIFACTS if name not in ssh_logs_collected]
+    collected_logins = [
+        login
+        for login in ssh_summary["accepted_logins"]  # type: ignore[union-attr]
+        if login.get("source_artifact") in ssh_logs_collected
+    ]
     accepted_logins = Observation(
-        items=list(ssh_summary["accepted_logins"]),  # type: ignore[arg-type]
+        items=collected_logins,
         available=bool(ssh_logs_collected),
         unavailable_reason=(
             None
             if ssh_logs_collected
             else "no SSH log artifact was collected, so accepted logins are unknown"
+        ),
+        lower_bound_note=(
+            f"{', '.join(ssh_logs_failed)} did not collect cleanly, so logins recorded "
+            "only there were not compared"
+            if ssh_logs_collected and ssh_logs_failed
+            else None
         ),
     )
 

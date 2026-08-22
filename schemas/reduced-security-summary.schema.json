@@ -85,6 +85,10 @@
               "username": { "type": "string" },
               "source": { "type": "string" },
               "port": { "type": "string" },
+              "source_artifact": {
+                "type": "string",
+                "description": "The artifact the event was read from, whose collection health decides whether a baseline may compare it."
+              },
               "key_type": { "type": "string" }
             },
             "additionalProperties": true

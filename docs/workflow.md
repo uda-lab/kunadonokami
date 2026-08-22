@@ -147,8 +147,12 @@ was not collected — a failed `docker ps`, an absent `authorized-keys.txt`, no
 SSH log at all — is reported as `cannot_determine`, never as a pass. A section
 read from a truncated listing is marked as a lower bound: a violation found in
 the listed portion stands, while the absence of one covers the listed portion
-only. The sudo baseline is a lower bound by construction, since the snapshot
-records group membership for the collector user alone.
+only. The same rule governs the SSH source baseline when one log collected and
+another failed — the baseline compares the logins the healthy artifacts hold and
+reports the rest as uncompared, rather than either flagging an event a half
+written log happens to contain or letting a failed log pass for a clean
+comparison. The sudo baseline is a lower bound by construction, since the
+snapshot records group membership for the collector user alone.
 
 ### Comparing against a previous snapshot
 

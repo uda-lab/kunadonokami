@@ -24,6 +24,7 @@ from reducers.policy_baseline import (
     load_policy,
     no_policy_summary,
 )
+from reducers.sanitize_summary import sanitize_document
 
 
 KNOWN_ARTIFACTS = {
@@ -1742,6 +1743,17 @@ def main(argv: Iterable[str] | None = None) -> int:
             "baseline is applied, and the summary says so."
         ),
     )
+    parser.add_argument(
+        "--profile",
+        choices=("private", "agent"),
+        default="private",
+        help=(
+            "Which artifact profile to write. 'private' (the default) quotes the host's "
+            "own names, addresses, and fingerprints and is as sensitive as the snapshot. "
+            "'agent' pseudonymises them for a session the owner does not control. See "
+            "docs/artifact-profiles.md."
+        ),
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     policy = None
@@ -1755,6 +1767,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     snapshot_dir = args.snapshot_dir.resolve()
     output_path = args.output or (snapshot_dir / "reduced-security-summary.json")
     summary = reduce_snapshot(snapshot_dir, policy=policy)
+    if args.profile == "agent":
+        summary = sanitize_document(summary)
     write_json(output_path, summary)
     return 0
 

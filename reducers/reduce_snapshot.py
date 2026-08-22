@@ -36,7 +36,16 @@ KNOWN_ARTIFACTS = {
     "passwd-users.txt": {"optional": False, "can_be_empty": False},
     "cron-ls.txt": {"optional": False, "can_be_empty": True},
     "systemd-etc-ls.txt": {"optional": False, "can_be_empty": True},
+    "journal-coverage.txt": {"optional": True, "can_be_empty": False},
+    "docker-ps.txt": {"optional": True, "can_be_empty": True},
+    "docker-images.txt": {"optional": True, "can_be_empty": True},
+    "uptime.txt": {"optional": True, "can_be_empty": False},
+    "reboot-required.txt": {"optional": True, "can_be_empty": False},
+    "apt-upgradable.txt": {"optional": True, "can_be_empty": True},
+    "authorized-keys.txt": {"optional": True, "can_be_empty": False},
 }
+
+DEFAULT_JOURNAL_SINCE = "7 days ago"
 
 DESKTOP_SERVICE_PATTERNS = {
     "avahi-daemon": "mDNS responder",
@@ -117,6 +126,31 @@ FAIL2BAN_BANNED_LIST_RE = re.compile(r"Banned IP list:\s*(?P<value>.*)", re.IGNO
 LISTEN_LINE_RE = re.compile(
     r"^(?P<proto>\S+)\s+\S+\s+\S+\s+\S+\s+(?P<local>\S+)\s+(?P<peer>\S+)(?:\s+users:\(\((?P<users>.*)\)\))?"
 )
+# Sections inside an artifact whose body carries more than one command's output.
+SECTION_MARKER_RE = re.compile(r"^#\s*(?P<name>[a-z_]+)\s*$")
+KEY_VALUE_RE = re.compile(r"^(?P<key>[a-z_]+)=(?P<value>.*)$")
+# find -printf output: mtime, type, path, and a target for symlinks.
+SYSTEMD_ENTRY_RE = re.compile(
+    r"^(?P<mtime>\d{4}-\d\d-\d\d \d\d:\d\d)\s+(?P<type>[fl])\s+(?P<path>.+?)"
+    r"(?:\s+->\s+(?P<target>.*))?$"
+)
+# The same listing before the collector recorded entry types.
+SYSTEMD_LEGACY_ENTRY_RE = re.compile(r"^(?P<mtime>\d{4}-\d\d-\d\d \d\d:\d\d)\s+(?P<path>/\S.*)$")
+APT_UPGRADABLE_RE = re.compile(r"^(?P<package>[^/\s]+)/(?P<suite>\S+)\s")
+SSH_FINGERPRINT_RE = re.compile(
+    r"^(?P<bits>\d+)\s+(?P<fingerprint>\S+)\s+(?P<comment>.*?)\s*\((?P<type>[A-Za-z0-9_-]+)\)$"
+)
+# One stat line carries several fields, so its keys are read individually rather
+# than through the one-key-per-line reader. mtime runs to the end of the line.
+STAT_FIELD_RE = re.compile(r"\b(?P<key>mode|owner|size)=(?P<value>\S+)")
+STAT_MTIME_RE = re.compile(r"\bmtime=(?P<value>.+)$")
+JOURNAL_BEGINS_RE = re.compile(r"Journal begins at\s+(?P<value>[^,]+)")
+JOURNAL_TIMESTAMP_RE = re.compile(r"^(?P<value>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?)\b")
+BOOT_ID_RE = re.compile(r"\b[0-9a-f]{32}\b")
+# ssh-keygen reports RSA below this many bits as a legacy key worth replacing.
+MIN_MODERN_RSA_BITS = 3072
+LEGACY_KEY_TYPES = frozenset({"dsa", "dss"})
+MAX_LISTED_UPGRADES = 50
 
 
 @dataclass
@@ -234,6 +268,18 @@ def classify_artifact(
     wrapper_exit_mismatch = exit_code == 0 and bool(missing_tool)
 
     if not present:
+        # An optional artifact with no status line was never attempted, which is
+        # what a snapshot taken by an older collector looks like. A status line
+        # without a file is a real failure.
+        if spec["optional"] and exit_code is None:
+            return ArtifactHealth(
+                name=name,
+                required=required,
+                present=False,
+                exit_code=None,
+                classification="absent_optional",
+                reason="artifact not collected by the snapshot's collector version",
+            )
         return ArtifactHealth(
             name=name,
             required=required,
@@ -819,12 +865,364 @@ def parse_privileged_groups(snapshot_dir: Path) -> dict[str, object]:
     }
 
 
+@dataclass
+class ArtifactBody:
+    """An artifact's payload plus the two reasons it may carry no payload."""
+
+    present: bool
+    body: str
+    missing_tool: str | None
+
+    @property
+    def collected(self) -> bool:
+        return self.present and self.missing_tool is None
+
+
+def read_artifact(snapshot_dir: Path, name: str) -> ArtifactBody:
+    path = snapshot_dir / name
+    if not path.exists():
+        return ArtifactBody(present=False, body="", missing_tool=None)
+    body = strip_headers(read_text(path))
+    return ArtifactBody(present=True, body=body, missing_tool=detect_missing_tool(body))
+
+
+def split_sections(body: str) -> dict[str, list[str]]:
+    """Split a body on its "# <name>" marker lines.
+
+    Lines before the first marker land under "". Markers are the collector's own,
+    so a body that has none - a missing-tool marker, an empty result - still
+    reduces to a single section rather than an error.
+    """
+    sections: dict[str, list[str]] = {"": []}
+    current = ""
+    for line in body.splitlines():
+        marker = SECTION_MARKER_RE.match(line.strip())
+        if marker:
+            current = marker.group("name")
+            sections.setdefault(current, [])
+            continue
+        sections[current].append(line)
+    return sections
+
+
+def parse_key_values(lines: Iterable[str]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in lines:
+        match = KEY_VALUE_RE.match(line.strip())
+        if match:
+            values[match.group("key")] = match.group("value").strip()
+    return values
+
+
+def unavailable_reason(artifact: ArtifactBody) -> str | None:
+    if not artifact.present:
+        return "artifact not collected by the snapshot's collector version"
+    if artifact.missing_tool:
+        return f"tool not installed on the host: {artifact.missing_tool}"
+    return None
+
+
+def published_port_is_public(mapping: str) -> bool:
+    """Report whether a docker port mapping publishes beyond the loopback."""
+    host_side = mapping.split("->", 1)[0].strip()
+    if ":" not in host_side:
+        return False
+    host = host_side.rsplit(":", 1)[0].strip("[]")
+    return not (host in {"127.0.0.1", "::1", "localhost"} or host.startswith("127."))
+
+
+def parse_containers(snapshot_dir: Path) -> dict[str, object]:
+    ps_artifact = read_artifact(snapshot_dir, "docker-ps.txt")
+    images_artifact = read_artifact(snapshot_dir, "docker-images.txt")
+
+    containers: list[dict[str, object]] = []
+    public_ports: list[str] = []
+    running_count = 0
+    if ps_artifact.collected:
+        for line in ps_artifact.body.splitlines():
+            if not line.strip():
+                continue
+            fields = line.split("\t")
+            if len(fields) < 2:
+                continue
+            name, image = fields[0].strip(), fields[1].strip()
+            status = fields[2].strip() if len(fields) > 2 else ""
+            ports_field = fields[3].strip() if len(fields) > 3 else ""
+            created = fields[4].strip() if len(fields) > 4 else ""
+            ports = [port.strip() for port in ports_field.split(",") if port.strip()]
+            if status.lower().startswith("up"):
+                running_count += 1
+            public_ports.extend(port for port in ports if published_port_is_public(port))
+            containers.append(
+                {
+                    "name": name,
+                    "image": image,
+                    "status": status,
+                    "ports": ports,
+                    "created": created,
+                }
+            )
+
+    images: list[dict[str, str]] = []
+    if images_artifact.collected:
+        for line in images_artifact.body.splitlines():
+            if not line.strip():
+                continue
+            fields = [field.strip() for field in line.split("\t")]
+            if len(fields) < 2:
+                continue
+            images.append(
+                {
+                    "repository": fields[0],
+                    "tag": fields[1],
+                    "image_id": fields[2] if len(fields) > 2 else "",
+                    "size": fields[3] if len(fields) > 3 else "",
+                }
+            )
+
+    return {
+        "collected": ps_artifact.collected,
+        "docker_cli_present": ps_artifact.missing_tool is None if ps_artifact.present else None,
+        "unavailable_reason": unavailable_reason(ps_artifact),
+        "container_count": len(containers),
+        "running_container_count": running_count,
+        "containers": containers,
+        "publicly_published_ports": sorted(set(public_ports)),
+        "image_count": len(images),
+        "images": images,
+    }
+
+
+def parse_patch_state(snapshot_dir: Path) -> dict[str, object]:
+    uptime_artifact = read_artifact(snapshot_dir, "uptime.txt")
+    reboot_artifact = read_artifact(snapshot_dir, "reboot-required.txt")
+    apt_artifact = read_artifact(snapshot_dir, "apt-upgradable.txt")
+
+    boot_time = None
+    uptime_text = None
+    if uptime_artifact.collected:
+        lines = [line for line in uptime_artifact.body.splitlines() if line.strip()]
+        values = parse_key_values(lines)
+        boot_time = values.get("boot_time") or None
+        remaining = [line.strip() for line in lines if not KEY_VALUE_RE.match(line.strip())]
+        uptime_text = remaining[0] if remaining else None
+
+    reboot_required: bool | None = None
+    reboot_packages: list[str] = []
+    if reboot_artifact.collected:
+        sections = split_sections(reboot_artifact.body)
+        values = parse_key_values(sections.get("", []))
+        if "reboot_required" in values:
+            reboot_required = values["reboot_required"].lower() == "yes"
+        reboot_packages = [
+            line.strip() for line in sections.get("reboot_required_packages", []) if line.strip()
+        ]
+
+    pending_upgrades: list[dict[str, str]] = []
+    security_count = 0
+    unattended_enabled = None
+    unattended_active = None
+    if apt_artifact.collected:
+        sections = split_sections(apt_artifact.body)
+        values = parse_key_values(sections.get("", []))
+        unattended_enabled = values.get("unattended_upgrades_enabled")
+        unattended_active = values.get("unattended_upgrades_active")
+        for line in sections.get("upgradable", []):
+            match = APT_UPGRADABLE_RE.match(line.strip())
+            if not match:
+                continue
+            suite = match.group("suite")
+            if "-security" in suite:
+                security_count += 1
+            pending_upgrades.append({"package": match.group("package"), "suite": suite})
+
+    return {
+        "uptime_collected": uptime_artifact.collected,
+        "boot_time": boot_time,
+        "uptime_text": uptime_text,
+        "reboot_state_collected": reboot_artifact.collected,
+        "reboot_required": reboot_required,
+        "reboot_required_packages": reboot_packages,
+        "apt_collected": apt_artifact.collected,
+        "pending_upgrade_count": len(pending_upgrades) if apt_artifact.collected else None,
+        "pending_security_upgrade_count": security_count if apt_artifact.collected else None,
+        "pending_upgrades": pending_upgrades[:MAX_LISTED_UPGRADES],
+        "unattended_upgrades_enabled": unattended_enabled,
+        "unattended_upgrades_active": unattended_active,
+        "unavailable_reason": unavailable_reason(apt_artifact),
+    }
+
+
+def parse_authorized_keys(snapshot_dir: Path) -> dict[str, object]:
+    artifact = read_artifact(snapshot_dir, "authorized-keys.txt")
+    result: dict[str, object] = {
+        "collected": artifact.collected,
+        "unavailable_reason": unavailable_reason(artifact),
+        "path": None,
+        "file_present": None,
+        "mode": None,
+        "owner": None,
+        "size": None,
+        "mtime": None,
+        "key_count": 0,
+        "keys": [],
+    }
+    if not artifact.collected:
+        return result
+
+    sections = split_sections(artifact.body)
+    head_lines = sections.get("", [])
+    values = parse_key_values(head_lines)
+    result["path"] = values.get("path")
+    if "authorized_keys_present" in values:
+        result["file_present"] = values["authorized_keys_present"].lower() == "yes"
+    for line in head_lines:
+        stripped = line.strip()
+        for field in STAT_FIELD_RE.finditer(stripped):
+            result[field.group("key")] = field.group("value")
+        mtime = STAT_MTIME_RE.search(stripped)
+        if mtime:
+            result["mtime"] = mtime.group("value").strip()
+
+    keys: list[dict[str, object]] = []
+    for line in sections.get("fingerprints", []):
+        match = SSH_FINGERPRINT_RE.match(line.strip())
+        if not match:
+            continue
+        keys.append(
+            {
+                "bits": int(match.group("bits")),
+                "fingerprint": match.group("fingerprint"),
+                "comment": match.group("comment"),
+                "type": match.group("type").upper(),
+            }
+        )
+    result["keys"] = keys
+    result["key_count"] = len(keys)
+    return result
+
+
+def legacy_authorized_keys(authorized_keys: dict[str, object]) -> list[dict[str, object]]:
+    """Keys whose type or length is weak enough to be worth naming on its own."""
+    legacy = []
+    for key in authorized_keys.get("keys", []):  # type: ignore[union-attr]
+        key_type = str(key.get("type", "")).lower()
+        bits = key.get("bits")
+        if key_type in LEGACY_KEY_TYPES:
+            legacy.append(key)
+        elif key_type == "rsa" and isinstance(bits, int) and bits < MIN_MODERN_RSA_BITS:
+            legacy.append(key)
+    return legacy
+
+
+def parse_journal_coverage(snapshot_dir: Path, requested_since: str) -> dict[str, object]:
+    artifact = read_artifact(snapshot_dir, "journal-coverage.txt")
+    non_evidence_note = (
+        "An empty journal result for a period outside the retained range is not "
+        "evidence that nothing happened."
+    )
+    if not artifact.collected:
+        return {
+            "collected": False,
+            "unavailable_reason": unavailable_reason(artifact),
+            "requested_since": requested_since,
+            "earliest_retained": None,
+            "disk_usage": None,
+            "boot_count": None,
+            "statement": (
+                f"Journal artifacts cover the window requested with --since {requested_since!r}. "
+                "Journal retention was not recorded in this snapshot, so an empty result cannot "
+                f"be told apart from a period journald no longer holds. {non_evidence_note}"
+            ),
+        }
+
+    sections = split_sections(artifact.body)
+    earliest = None
+    for line in sections.get("earliest_retained", []):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        begins = JOURNAL_BEGINS_RE.search(stripped)
+        if begins:
+            earliest = begins.group("value").strip()
+            break
+        timestamp = JOURNAL_TIMESTAMP_RE.match(stripped)
+        if timestamp:
+            earliest = timestamp.group("value")
+            break
+
+    disk_usage = next(
+        (line.strip() for line in sections.get("disk_usage", []) if line.strip()), None
+    )
+    boot_lines = [line for line in sections.get("boots", []) if BOOT_ID_RE.search(line)]
+
+    retained = (
+        f"journald retains entries from {earliest}"
+        if earliest
+        else "The earliest retained journal entry could not be parsed"
+    )
+    statement = (
+        f"Journal artifacts cover the window requested with --since {requested_since!r}. "
+        f"{retained}. {non_evidence_note}"
+    )
+
+    return {
+        "collected": True,
+        "unavailable_reason": None,
+        "requested_since": requested_since,
+        "earliest_retained": earliest,
+        "disk_usage": disk_usage,
+        "boot_count": len(boot_lines),
+        "statement": statement,
+    }
+
+
+def parse_systemd_etc_units(snapshot_dir: Path) -> dict[str, object]:
+    artifact = read_artifact(snapshot_dir, "systemd-etc-ls.txt")
+    symlinks: list[dict[str, str]] = []
+    regular_files = 0
+    untyped_entries = 0
+
+    for line in artifact.body.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        match = SYSTEMD_ENTRY_RE.match(stripped)
+        if match:
+            if match.group("type") == "l":
+                symlinks.append(
+                    {
+                        "mtime": match.group("mtime"),
+                        "path": match.group("path"),
+                        "target": (match.group("target") or "").strip(),
+                    }
+                )
+            else:
+                regular_files += 1
+            continue
+        if SYSTEMD_LEGACY_ENTRY_RE.match(stripped):
+            untyped_entries += 1
+
+    return {
+        "collected": artifact.collected,
+        "entry_count": len(symlinks) + regular_files + untyped_entries,
+        "regular_file_count": regular_files,
+        "symlink_count": len(symlinks),
+        # Older snapshots listed regular files only, so their listing cannot be
+        # read as evidence that no unit is enabled by symlink.
+        "records_symlinks": artifact.collected and untyped_entries == 0,
+        "enabled_unit_symlinks": symlinks,
+    }
+
+
 def build_findings(
     ssh_summary: dict[str, object],
     sshd_effective_config: dict[str, object],
     listening_services: dict[str, object],
     firewall_posture: dict[str, object],
     privileged_groups: dict[str, object],
+    patch_state: dict[str, object],
+    authorized_keys: dict[str, object],
 ) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
     effective = sshd_effective_config["effective_values"]
@@ -874,6 +1272,36 @@ def build_findings(
                 "recommendation": "Review whether sudo/docker-equivalent group membership is still necessary.",
             }
         )
+    if patch_state["reboot_required"]:
+        findings.append(
+            {
+                "severity": "low",
+                "title": "The host is running software it has not rebooted into",
+                "evidence": "/var/run/reboot-required is present on the host.",
+                "recommendation": "Schedule a reboot so kernel and library updates take effect.",
+            }
+        )
+    pending_security = patch_state["pending_security_upgrade_count"]
+    if isinstance(pending_security, int) and pending_security > 0:
+        findings.append(
+            {
+                "severity": "low",
+                "title": "Security updates are pending",
+                "evidence": f"{pending_security} upgradable packages come from a -security suite.",
+                "recommendation": "Apply pending security updates, or confirm unattended-upgrades is doing so.",
+            }
+        )
+    legacy_keys = legacy_authorized_keys(authorized_keys)
+    if legacy_keys:
+        described = ", ".join(f"{key['type']} {key['bits']}-bit" for key in legacy_keys)
+        findings.append(
+            {
+                "severity": "low",
+                "title": "authorized_keys contains a legacy key type or length",
+                "evidence": f"Accepted keys include {described}.",
+                "recommendation": "Replace legacy keys with ed25519 or RSA of at least 3072 bits.",
+            }
+        )
     if ssh_summary["accepted_login_count"] == 0 and ssh_summary["failed_auth_count"]:
         findings.append(
             {
@@ -896,6 +1324,13 @@ def reduce_snapshot(snapshot_dir: Path) -> dict[str, object]:
     listening_services = parse_listening_services(snapshot_dir)
     firewall_posture = parse_firewall_posture(snapshot_dir, bool(fail2ban.get("enabled")))
     privileged_groups = parse_privileged_groups(snapshot_dir)
+    containers = parse_containers(snapshot_dir)
+    patch_state = parse_patch_state(snapshot_dir)
+    authorized_keys = parse_authorized_keys(snapshot_dir)
+    systemd_etc_units = parse_systemd_etc_units(snapshot_dir)
+    # Snapshots taken before --since existed carry no spec and used seven days.
+    journal_since = meta.get("journal_since") or DEFAULT_JOURNAL_SINCE
+    journal_coverage = parse_journal_coverage(snapshot_dir, journal_since)
 
     findings = build_findings(
         ssh_summary=ssh_summary,
@@ -903,13 +1338,16 @@ def reduce_snapshot(snapshot_dir: Path) -> dict[str, object]:
         listening_services=listening_services,
         firewall_posture=firewall_posture,
         privileged_groups=privileged_groups,
+        patch_state=patch_state,
+        authorized_keys=authorized_keys,
     )
 
     summary = {
         "snapshot": {
             "host": meta.get("host"),
             "date_utc": meta.get("date_utc"),
-            "time_range": "last 7 days",
+            "time_range": f"since {journal_since}",
+            "journal_since": journal_since,
             "snapshot_version": meta.get("snapshot_version"),
         },
         "collection_health": {
@@ -943,6 +1381,11 @@ def reduce_snapshot(snapshot_dir: Path) -> dict[str, object]:
         "listening_services": listening_services,
         "firewall_posture": firewall_posture,
         "privileged_groups": privileged_groups,
+        "containers": containers,
+        "patch_state": patch_state,
+        "authorized_keys": authorized_keys,
+        "systemd_etc_units": systemd_etc_units,
+        "journal_coverage": journal_coverage,
         "findings": findings,
     }
     return summary

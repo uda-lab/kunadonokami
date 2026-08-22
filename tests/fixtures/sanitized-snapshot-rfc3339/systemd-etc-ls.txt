@@ -1,4 +1,5 @@
-# command: sudo bash -o pipefail -lc find /etc/systemd/system -maxdepth 2 -type f -printf %TY-%Tm-%Td %TH:%TM %p\n | sort
+# command: sudo bash -o pipefail -lc find /etc/systemd/system -maxdepth 2 \( \( -type l -printf "%TY-%Tm-%Td %TH:%TM l %p -> %l\n" \) -o \( -type f -printf "%TY-%Tm-%Td %TH:%TM f %p\n" \) \) 2>/dev/null | sort
 # date_utc: 2026-05-20T00:00:00Z
 
-2026-05-18 00:00 /etc/systemd/system/ssh.service.d/override.conf
+2026-05-18 00:00 f /etc/systemd/system/ssh.service.d/override.conf
+2026-05-18 00:01 l /etc/systemd/system/multi-user.target.wants/docker.service -> /lib/systemd/system/docker.service

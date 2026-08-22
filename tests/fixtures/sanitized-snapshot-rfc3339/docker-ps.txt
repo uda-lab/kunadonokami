@@ -1,0 +1,6 @@
+# command: sudo bash -o pipefail -lc docker ps -a --format "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}\t{{.CreatedAt}}" 2>&1 | head -n 200
+# date_utc: 2026-05-20T00:00:00Z
+
+web	nginx:1.25	Up 12 days	0.0.0.0:443->443/tcp, [::]:443->443/tcp	2026-04-01 00:00:00 +0000 UTC
+db	postgres:16	Up 12 days	127.0.0.1:5432->5432/tcp	2026-04-01 00:00:00 +0000 UTC
+batch	registry.example.invalid/batch:2026-04	Exited (0) 3 days ago		2026-04-02 00:00:00 +0000 UTC

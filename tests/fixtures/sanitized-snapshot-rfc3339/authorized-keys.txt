@@ -1,0 +1,9 @@
+# command: bash -o pipefail -lc keyfile="$HOME/.ssh/authorized_keys"; echo "path=$keyfile"; if [ ! -e "$keyfile" ]; then echo "authorized_keys_present=no"; elif [ ! -s "$keyfile" ]; then echo "authorized_keys_present=yes"; echo "authorized_keys_empty=yes"; stat -c "mode=%a owner=%U:%G size=%s mtime=%y" "$keyfile"; else echo "authorized_keys_present=yes"; stat -c "mode=%a owner=%U:%G size=%s mtime=%y" "$keyfile"; echo "# fingerprints"; ssh-keygen -lf "$keyfile" 2>&1 | head -n 100; fi
+# date_utc: 2026-05-20T00:00:00Z
+
+path=/home/deployer/.ssh/authorized_keys
+authorized_keys_present=yes
+mode=600 owner=deployer:deployer size=1102 mtime=2026-01-04 12:00:00.000000000 +0000
+# fingerprints
+256 SHA256:sanitizedfingerprintone deployer@workstation (ED25519)
+2048 SHA256:sanitizedfingerprinttwo legacy-backup@retired-host (RSA)

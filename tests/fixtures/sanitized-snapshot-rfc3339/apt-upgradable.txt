@@ -1,0 +1,9 @@
+# command: bash -o pipefail -lc echo "unattended_upgrades_enabled=$(systemctl is-enabled unattended-upgrades 2>/dev/null || echo unknown)"; echo "unattended_upgrades_active=$(systemctl is-active unattended-upgrades 2>/dev/null || echo unknown)"; echo "# upgradable"; apt list --upgradable 2>/dev/null | head -n 200
+# date_utc: 2026-05-20T00:00:00Z
+
+unattended_upgrades_enabled=enabled
+unattended_upgrades_active=active
+# upgradable
+libssl3/stable-security 3.0.0-sanitized amd64 [upgradable from: 3.0.0-sanitized-1]
+curl/stable-security 8.0.0-sanitized amd64 [upgradable from: 8.0.0-sanitized-1]
+tzdata/stable-updates 2026a-sanitized all [upgradable from: 2025b-sanitized]

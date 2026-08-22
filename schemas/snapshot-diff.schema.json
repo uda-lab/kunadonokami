@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/kunadonokami/snapshot-diff.schema.json",
+  "title": "Snapshot Diff",
+  "description": "What changed between two snapshots of the same host. Carries the same host detail as the reduced security summary and is equally sensitive.",
+  "type": "object",
+  "required": ["diff", "summary", "categories", "activity_rates"],
+  "properties": {
+    "diff": {
+      "type": "object",
+      "required": ["format_version", "old_snapshot", "new_snapshot", "interval"],
+      "properties": {
+        "format_version": { "type": "integer" },
+        "old_snapshot": { "$ref": "#/$defs/snapshotIdentity" },
+        "new_snapshot": { "$ref": "#/$defs/snapshotIdentity" },
+        "interval": {
+          "type": "object",
+          "required": ["known", "statement"],
+          "description": "The gap the delta covers. A delta over an unstated interval invites the wrong conclusion.",
+          "properties": {
+            "old_date_utc": { "type": ["string", "null"] },
+            "new_date_utc": { "type": ["string", "null"] },
+            "known": { "type": "boolean" },
+            "seconds": { "type": ["integer", "null"] },
+            "days": { "type": ["number", "null"] },
+            "self_comparison": {
+              "type": "boolean",
+              "description": "True when both arguments name the same snapshot directory."
+            },
+            "same_host": { "type": ["boolean", "null"] },
+            "statement": { "type": "string" }
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "description": "Conditions that make the delta itself hard to read, such as a host mismatch or swapped arguments.",
+          "items": { "type": "string" }
+        },
+        "sensitivity": { "type": "string" }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["empty_delta", "change_count"],
+      "properties": {
+        "empty_delta": {
+          "type": "boolean",
+          "description": "True when no category reported an addition, removal, or change. Unknown scopes and interval metadata may still be present."
+        },
+        "change_count": { "type": "integer" },
+        "changed_categories": { "type": "array", "items": { "type": "string" } },
+        "unknown_categories": {
+          "type": "array",
+          "description": "Categories no scope of which could be compared.",
+          "items": { "type": "string" }
+        },
+        "categories_with_unknown_scopes": { "type": "array", "items": { "type": "string" } },
+        "collection_health_regressions": {
+          "type": "integer",
+          "description": "Artifacts that were collected in the old snapshot and are not in the new one."
+        }
+      }
+    },
+    "categories": {
+      "type": "object",
+      "required": [
+        "accounts",
+        "ssh",
+        "listening_services",
+        "persistence",
+        "firewall",
+        "containers",
+        "collection_health"
+      ],
+      "additionalProperties": { "$ref": "#/$defs/category" }
+    },
+    "activity_rates": {
+      "type": "object",
+      "description": "Counters that only grow with traffic, summarised as rates rather than diffed item by item.",
+      "required": ["counters", "unknown"],
+      "properties": {
+        "counters": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/counter" }
+        },
+        "unknown": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/unknownScope" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "snapshotIdentity": {
+      "type": "object",
+      "properties": {
+        "directory": { "type": "string" },
+        "host": { "type": ["string", "null"] },
+        "date_utc": { "type": ["string", "null"] },
+        "journal_since": { "type": ["string", "null"] },
+        "snapshot_version": { "type": ["string", "null"] }
+      }
+    },
+    "category": {
+      "type": "object",
+      "required": ["status", "change_count", "has_unknown", "added", "removed", "changed", "unknown", "evidence"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["unchanged", "changed", "partially_unknown", "unknown"],
+          "description": "unchanged is reserved for a category compared in full; partially_unknown means everything comparable matched but a scope could not be compared; unknown means no scope could be."
+        },
+        "change_count": { "type": "integer" },
+        "has_unknown": { "type": "boolean" },
+        "added": { "type": "array", "items": { "$ref": "#/$defs/presenceChange" } },
+        "removed": { "type": "array", "items": { "$ref": "#/$defs/presenceChange" } },
+        "changed": { "type": "array", "items": { "$ref": "#/$defs/fieldChange" } },
+        "unknown": { "type": "array", "items": { "$ref": "#/$defs/unknownScope" } },
+        "evidence": {
+          "type": "object",
+          "description": "Per artifact, how each side's collection of it went. This is what decides whether a scope could be compared at all.",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["old", "new"],
+            "properties": {
+              "old": { "$ref": "#/$defs/artifactState" },
+              "new": { "$ref": "#/$defs/artifactState" }
+            }
+          }
+        }
+      }
+    },
+    "artifactState": {
+      "type": "object",
+      "required": ["collected"],
+      "properties": {
+        "collected": { "type": "boolean" },
+        "classification": { "type": ["string", "null"] },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "presenceChange": {
+      "type": "object",
+      "required": ["kind", "key", "fields"],
+      "properties": {
+        "kind": { "type": "string" },
+        "key": { "type": "string" },
+        "fields": { "type": "object" }
+      },
+      "additionalProperties": true
+    },
+    "fieldChange": {
+      "type": "object",
+      "required": ["kind", "key", "field"],
+      "properties": {
+        "kind": { "type": "string" },
+        "key": { "type": "string" },
+        "field": { "type": "string" },
+        "old": {},
+        "new": {},
+        "old_source": {
+          "type": ["string", "null"],
+          "description": "sshd_config only: the file the old effective value came from."
+        },
+        "new_source": { "type": ["string", "null"] },
+        "regression": {
+          "type": "boolean",
+          "description": "artifact_health only: the artifact was collected before and is not now."
+        },
+        "recovery": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "unknownScope": {
+      "type": "object",
+      "required": ["scope", "artifacts", "reason"],
+      "description": "A scope that could not be compared. Never to be read as unchanged.",
+      "properties": {
+        "scope": { "type": "string" },
+        "artifacts": { "type": "array", "items": { "type": "string" } },
+        "reason": { "type": "string" }
+      }
+    },
+    "counter": {
+      "type": "object",
+      "required": ["name", "measure", "comparable", "old", "new", "note"],
+      "properties": {
+        "name": { "type": "string" },
+        "measure": {
+          "type": "string",
+          "enum": ["windowed_count", "log_derived_count", "gauge"],
+          "description": "windowed_count is counted over the snapshot's own journal window; a gauge is a level read at collection time."
+        },
+        "comparable": { "type": "boolean" },
+        "old": { "$ref": "#/$defs/counterSide" },
+        "new": { "$ref": "#/$defs/counterSide" },
+        "delta": { "type": ["integer", "null"] },
+        "per_day_change": { "type": ["number", "null"] },
+        "note": { "type": "string" }
+      }
+    },
+    "counterSide": {
+      "type": "object",
+      "required": ["value", "window", "window_days", "per_day"],
+      "properties": {
+        "value": { "type": ["integer", "null"] },
+        "window": { "type": ["string", "null"] },
+        "window_days": { "type": ["number", "null"] },
+        "per_day": { "type": ["number", "null"] }
+      }
+    }
+  },
+  "additionalProperties": true
+}

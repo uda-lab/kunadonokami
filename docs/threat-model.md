@@ -41,10 +41,19 @@ Snapshots may contain sensitive information:
 - usernames,
 - IP addresses,
 - listening services,
+- container names, images, and published ports,
+- accepted SSH key fingerprints, comments, and types,
+- patch level and pending updates,
 - deployment patterns,
 - operational baseline.
 
 Snapshots should be treated as sensitive artifacts.
+
+Key material itself is never collected: `authorized_keys` is recorded as
+`ssh-keygen -lf` fingerprints. A fingerprint still identifies a key, and a key
+comment usually names a person or a machine, so both stay inside the sensitive
+set. A pending-update list is an inventory of unpatched software and should be
+treated the same way.
 
 ### 4. Collector supply-chain risk
 

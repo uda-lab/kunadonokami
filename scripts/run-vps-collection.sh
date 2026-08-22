@@ -7,6 +7,8 @@ usage: scripts/run-vps-collection.sh [options] <ssh-target>
 
 Options:
   --include-raw-auth-log   ask the collector to copy /var/log/auth.log
+  --since SPEC             journal window for log artifacts, as accepted by
+                           journalctl --since. default: 7 days ago
   --remote-dir DIR         remote snapshot dir under /tmp/kunadonokami-*.
                            default: /tmp/kunadonokami-snapshot-<utc>
   --local-dir DIR          local destination for the returned tarball.
@@ -43,6 +45,13 @@ require_safe_remote_tmp_path() {
     die "remote path must not contain .. segments: $path"
 }
 
+# Same restriction the collector applies, checked here so a bad spec fails
+# before anything is copied to the VPS.
+valid_since_spec() {
+  local spec="$1" pattern='^[A-Za-z0-9@][A-Za-z0-9:+,./@_ -]*$'
+  ((${#spec} <= 100)) && [[ "$spec" =~ $pattern ]]
+}
+
 shell_quote() {
   local value="$1"
   printf "'"
@@ -55,6 +64,7 @@ REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 COLLECTOR="$REPO_ROOT/scripts/collect-vps-security-snapshot.sh"
 
 INCLUDE_RAW_AUTH_LOG=0
+SINCE=""
 REMOTE_DIR=""
 LOCAL_DIR="."
 SSH_TARGET=""
@@ -77,6 +87,11 @@ while (($#)); do
   case "$1" in
     --include-raw-auth-log)
       INCLUDE_RAW_AUTH_LOG=1
+      ;;
+    --since)
+      shift
+      (($#)) || die "--since requires a value"
+      SINCE="$1"
       ;;
     --remote-dir)
       shift
@@ -109,6 +124,7 @@ done
 }
 
 [[ "$SSH_TARGET" != -* ]] || die "ssh-target must not begin with '-'"
+[[ -z "$SINCE" ]] || valid_since_spec "$SINCE" || die "unsafe --since spec: $SINCE"
 [[ "$LOCAL_DIR" != -* ]] || die "local destination must not begin with '-'"
 if [[ -z "$REMOTE_DIR" ]]; then
   REMOTE_DIR="$(default_remote_dir)"
@@ -128,6 +144,9 @@ require_safe_remote_tmp_path "$REMOTE_ARCHIVE"
 COLLECT_ARGS=()
 if [[ "$INCLUDE_RAW_AUTH_LOG" -eq 1 ]]; then
   COLLECT_ARGS+=(--include-raw-auth-log)
+fi
+if [[ -n "$SINCE" ]]; then
+  COLLECT_ARGS+=(--since "$SINCE")
 fi
 COLLECT_ARGS+=("$REMOTE_DIR")
 

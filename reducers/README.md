@@ -50,10 +50,14 @@ Current reducer coverage:
 - effective `sshd_config` review across drop-ins,
 - fail2ban summary,
 - listening-service and firewall-posture summary,
-- privileged-group hints from collector metadata.
+- privileged-group hints from collector metadata,
+- container inventory with publicly published ports,
+- patch and reboot state,
+- accepted SSH key fingerprints with file mode and mtime,
+- `/etc/systemd/system` entries including enabled-unit symlinks,
+- journal coverage, stating what interval the snapshot can speak to.
 
 ## Future reducer candidates
 
 * normalized SSH event export
-* package/update posture reducer
 * filesystem persistence anomaly reducer

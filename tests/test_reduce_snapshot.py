@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+COLLECTOR = REPO_ROOT / "scripts" / "collect-vps-security-snapshot.sh"
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sanitized-snapshot-issue6"
 RFC3339_FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sanitized-snapshot-rfc3339"
 
@@ -198,6 +200,359 @@ class ReduceSnapshotTest(unittest.TestCase):
             # last.txt records "last -a | head -200", so its 141 stays excused.
             self.assertEqual(artifacts["last.txt"]["classification"], "ok")
 
+    def test_time_range_follows_the_collected_since_spec(self) -> None:
+        """The window is whatever --since asked for, not a fixed seven days."""
+        rfc3339 = reduce_snapshot(RFC3339_FIXTURE_DIR)["snapshot"]
+        self.assertEqual(rfc3339["journal_since"], "14 days ago")
+        self.assertEqual(rfc3339["time_range"], "since 14 days ago")
+
+        # A snapshot predating --since carries no spec and used seven days.
+        legacy = reduce_snapshot(FIXTURE_DIR)["snapshot"]
+        self.assertEqual(legacy["journal_since"], "7 days ago")
+        self.assertEqual(legacy["time_range"], "since 7 days ago")
+
+    def test_older_snapshots_lack_optional_artifacts_without_failing(self) -> None:
+        """Artifacts a snapshot's collector never wrote are not failures."""
+        summary = reduce_snapshot(FIXTURE_DIR)
+        health = summary["collection_health"]
+        artifacts = {item["name"]: item for item in health["artifacts"]}
+
+        for name in ("docker-ps.txt", "authorized-keys.txt", "journal-coverage.txt"):
+            with self.subTest(artifact=name):
+                self.assertEqual(artifacts[name]["classification"], "absent_optional")
+                self.assertFalse(artifacts[name]["present"])
+        self.assertEqual(health["classification_counts"].get("unexpected_failure", 0), 0)
+        self.assertFalse(summary["containers"]["collected"])
+        self.assertFalse(summary["journal_coverage"]["collected"])
+
+    def test_absent_artifact_with_a_status_line_is_still_a_failure(self) -> None:
+        """A recorded collection whose file vanished is a real failure."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            (snapshot / "docker-ps.txt").unlink()
+
+            artifacts = {
+                item["name"]: item
+                for item in reduce_snapshot(snapshot)["collection_health"]["artifacts"]
+            }
+            self.assertEqual(artifacts["docker-ps.txt"]["classification"], "unexpected_failure")
+
+    def test_missing_docker_cli_is_an_expected_optional_absence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            for name in ("docker-ps.txt", "docker-images.txt"):
+                (snapshot / name).write_text(
+                    "# command: sudo bash -o pipefail -lc docker ps -a\n"
+                    "# date_utc: 2026-05-20T00:00:00Z\n\n"
+                    "__KUNADONOKAMI_MISSING_TOOL__: docker\n",
+                    encoding="utf-8",
+                )
+            status = snapshot / "collection-status.txt"
+            status.write_text(
+                status.read_text(encoding="utf-8")
+                .replace("0 docker-ps.txt", "127 docker-ps.txt")
+                .replace("0 docker-images.txt", "127 docker-images.txt"),
+                encoding="utf-8",
+            )
+
+            summary = reduce_snapshot(snapshot)
+            artifacts = {
+                item["name"]: item for item in summary["collection_health"]["artifacts"]
+            }
+            self.assertEqual(artifacts["docker-ps.txt"]["classification"], "missing_optional_tool")
+            self.assertEqual(artifacts["docker-ps.txt"]["missing_tool"], "docker")
+
+            containers = summary["containers"]
+            self.assertFalse(containers["collected"])
+            self.assertFalse(containers["docker_cli_present"])
+            # No count at all, rather than a zero that reads as "no containers".
+            self.assertIsNone(containers["container_count"])
+            self.assertIn("docker", containers["unavailable_reason"])
+
+    def write_artifact(self, snapshot: Path, name: str, body: str, exit_code: int) -> None:
+        """Replace an artifact and its recorded exit code in a snapshot copy."""
+        (snapshot / name).write_text(
+            f"# command: sudo bash -o pipefail -lc collector body | head -n 200\n"
+            f"# date_utc: 2026-05-20T00:00:00Z\n\n{body}\n",
+            encoding="utf-8",
+        )
+        status = snapshot / "collection-status.txt"
+        status.write_text(
+            status.read_text(encoding="utf-8").replace(f"0 {name}", f"{exit_code} {name}"),
+            encoding="utf-8",
+        )
+
+    def test_a_failed_collection_is_not_reported_as_an_empty_result(self) -> None:
+        """A docker CLI that cannot reach its daemon is not an empty inventory."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            self.write_artifact(
+                snapshot,
+                "docker-ps.txt",
+                "docker_error_exit=125\n"
+                "Cannot connect to the Docker daemon at unix:///var/run/docker.sock.",
+                125,
+            )
+            self.write_artifact(snapshot, "apt-upgradable.txt", "apt_error_exit=100", 100)
+            self.write_artifact(snapshot, "systemd-etc-ls.txt", "find: /etc/systemd/system", 1)
+
+            summary = reduce_snapshot(snapshot)
+            artifacts = {
+                item["name"]: item for item in summary["collection_health"]["artifacts"]
+            }
+            self.assertEqual(artifacts["docker-ps.txt"]["classification"], "unexpected_failure")
+
+            containers = summary["containers"]
+            self.assertFalse(containers["collected"])
+            self.assertIsNone(containers["container_count"])
+            self.assertIn("exit 125", containers["unavailable_reason"])
+            # The image listing succeeded on its own and keeps its count.
+            self.assertTrue(containers["images_collected"])
+            self.assertEqual(containers["image_count"], 3)
+
+            patch_state = summary["patch_state"]
+            self.assertFalse(patch_state["apt_collected"])
+            self.assertIsNone(patch_state["pending_upgrade_count"])
+            self.assertIsNone(patch_state["pending_security_upgrade_count"])
+            self.assertIn("exit 100", patch_state["unavailable_reason"])
+
+            units = summary["systemd_etc_units"]
+            self.assertFalse(units["collected"])
+            self.assertIsNone(units["entry_count"])
+            self.assertFalse(units["records_symlinks"])
+
+            # A failed apt collection cannot support a pending-updates finding.
+            titles = {finding["title"] for finding in summary["findings"]}
+            self.assertNotIn("Security updates are pending", titles)
+
+    def test_truncated_listings_report_the_collected_totals(self) -> None:
+        """apt sorts by name, so security updates can all sit past the bound."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            rows = "\n".join(
+                f"pkg{index:03d}/stable 1.0 amd64 [upgradable from: 0.9]"
+                for index in range(1, 201)
+            )
+            self.write_artifact(
+                snapshot,
+                "apt-upgradable.txt",
+                "unattended_upgrades_enabled=enabled\n"
+                "unattended_upgrades_active=active\n"
+                "total_upgradable=206\n"
+                "total_security_upgradable=1\n"
+                "# upgradable\n" + rows,
+                0,
+            )
+            containers = "\n".join(
+                f"c{index:03d}\timage:{index}\tUp 3 days\t\t2026-04-01 00:00:00 +0000 UTC"
+                for index in range(1, 201)
+            )
+            self.write_artifact(
+                snapshot, "docker-ps.txt", "total_containers=205\n# containers\n" + containers, 0
+            )
+
+            summary = reduce_snapshot(snapshot)
+            patch_state = summary["patch_state"]
+            self.assertEqual(patch_state["pending_upgrade_count"], 206)
+            # Not one -security line survived the bound, yet the count stands.
+            self.assertEqual(patch_state["pending_security_upgrade_count"], 1)
+            self.assertTrue(patch_state["pending_upgrade_counts_are_totals"])
+            self.assertTrue(patch_state["pending_upgrades_truncated"])
+            self.assertEqual(patch_state["listed_upgrade_count"], 200)
+
+            containers_summary = summary["containers"]
+            self.assertEqual(containers_summary["container_count"], 205)
+            self.assertTrue(containers_summary["container_count_is_total"])
+            self.assertTrue(containers_summary["containers_truncated"])
+            self.assertEqual(containers_summary["listed_container_count"], 200)
+
+            titles = {finding["title"] for finding in summary["findings"]}
+            self.assertIn("Security updates are pending", titles)
+
+    def test_a_bounded_listing_without_totals_is_a_lower_bound(self) -> None:
+        """Counts read off a listing that hit the bound cannot claim to be totals."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            rows = [
+                f"pkg{index:03d}/stable 1.0 amd64 [upgradable from: 0.9]"
+                for index in range(1, 199)
+            ]
+            rows += [
+                "openssl/stable-security 3.0 amd64 [upgradable from: 2.9]",
+                "openssh/stable-security 9.0 amd64 [upgradable from: 8.9]",
+            ]
+            self.write_artifact(
+                snapshot,
+                "apt-upgradable.txt",
+                "unattended_upgrades_enabled=enabled\n# upgradable\n" + "\n".join(rows),
+                0,
+            )
+
+            summary = reduce_snapshot(snapshot)
+            patch_state = summary["patch_state"]
+            self.assertEqual(patch_state["pending_upgrade_count"], 200)
+            self.assertEqual(patch_state["pending_security_upgrade_count"], 2)
+            self.assertFalse(patch_state["pending_upgrade_counts_are_totals"])
+            self.assertTrue(patch_state["pending_upgrades_truncated"])
+
+            evidence = next(
+                finding["evidence"]
+                for finding in summary["findings"]
+                if finding["title"] == "Security updates are pending"
+            )
+            self.assertIn("at least 2", evidence)
+
+    def test_container_inventory(self) -> None:
+        containers = reduce_snapshot(RFC3339_FIXTURE_DIR)["containers"]
+
+        self.assertEqual(containers["container_count"], 3)
+        self.assertEqual(containers["running_container_count"], 2)
+        self.assertEqual(containers["image_count"], 3)
+        first = containers["containers"][0]
+        self.assertEqual(first["name"], "web")
+        self.assertEqual(first["image"], "nginx:1.25")
+        self.assertEqual(first["ports"], ["0.0.0.0:443->443/tcp", "[::]:443->443/tcp"])
+        # A loopback-only publication is not exposure.
+        self.assertEqual(
+            containers["publicly_published_ports"],
+            ["0.0.0.0:443->443/tcp", "[::]:443->443/tcp"],
+        )
+
+    def test_patch_state(self) -> None:
+        summary = reduce_snapshot(RFC3339_FIXTURE_DIR)
+        patch_state = summary["patch_state"]
+
+        self.assertTrue(patch_state["reboot_required"])
+        self.assertEqual(patch_state["reboot_required_packages"], ["libc6", "linux-image-sanitized"])
+        self.assertEqual(patch_state["boot_time"], "2026-02-01 00:00:00")
+        self.assertIn("up 108 days", patch_state["uptime_text"])
+        self.assertEqual(patch_state["pending_upgrade_count"], 3)
+        self.assertEqual(patch_state["pending_security_upgrade_count"], 2)
+        self.assertEqual(patch_state["unattended_upgrades_enabled"], "enabled")
+
+        titles = {finding["title"] for finding in summary["findings"]}
+        self.assertIn("The host is running software it has not rebooted into", titles)
+        self.assertIn("Security updates are pending", titles)
+
+    def test_authorized_keys_fingerprints(self) -> None:
+        summary = reduce_snapshot(RFC3339_FIXTURE_DIR)
+        authorized_keys = summary["authorized_keys"]
+
+        self.assertTrue(authorized_keys["file_present"])
+        self.assertEqual(authorized_keys["mode"], "600")
+        self.assertEqual(authorized_keys["owner"], "deployer:deployer")
+        self.assertEqual(authorized_keys["mtime"], "2026-01-04 12:00:00.000000000 +0000")
+        self.assertEqual(authorized_keys["key_count"], 2)
+        self.assertEqual(
+            authorized_keys["keys"][0],
+            {
+                "bits": 256,
+                "fingerprint": "SHA256:sanitizedfingerprintone",
+                "comment": "deployer@workstation",
+                "type": "ED25519",
+            },
+        )
+        # No key material, only the fingerprint a reviewer can compare.
+        self.assertNotIn("ssh-ed25519 AAAA", json.dumps(authorized_keys))
+
+        titles = {finding["title"] for finding in summary["findings"]}
+        self.assertIn("authorized_keys contains a legacy key type or length", titles)
+
+    def test_authorized_keys_absent_file_is_not_a_missing_tool(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            (snapshot / "authorized-keys.txt").write_text(
+                "# command: bash -o pipefail -lc keyfile=\"$HOME/.ssh/authorized_keys\"\n"
+                "# date_utc: 2026-05-20T00:00:00Z\n\n"
+                "path=/home/deployer/.ssh/authorized_keys\n"
+                "authorized_keys_present=no\n",
+                encoding="utf-8",
+            )
+
+            summary = reduce_snapshot(snapshot)
+            artifacts = {
+                item["name"]: item for item in summary["collection_health"]["artifacts"]
+            }
+            self.assertEqual(artifacts["authorized-keys.txt"]["classification"], "ok")
+
+            authorized_keys = summary["authorized_keys"]
+            self.assertTrue(authorized_keys["collected"])
+            self.assertFalse(authorized_keys["file_present"])
+            self.assertEqual(authorized_keys["key_count"], 0)
+
+    def test_journal_coverage_statement(self) -> None:
+        coverage = reduce_snapshot(RFC3339_FIXTURE_DIR)["journal_coverage"]
+
+        self.assertEqual(coverage["earliest_retained"], "2026-05-06T00:00:00+00:00")
+        self.assertIn("344.0M", coverage["disk_usage"])
+        self.assertEqual(coverage["boot_count"], 2)
+        self.assertIn("14 days ago", coverage["statement"])
+        self.assertIn("2026-05-06T00:00:00+00:00", coverage["statement"])
+        self.assertIn("not evidence that nothing happened", coverage["statement"])
+
+    def test_journal_coverage_survives_a_missing_journalctl(self) -> None:
+        """Classification and the coverage statement must not need the payload."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            (snapshot / "journal-coverage.txt").write_text(
+                "# command: sudo bash -o pipefail -lc journalctl --disk-usage\n"
+                "# date_utc: 2026-05-20T00:00:00Z\n\n"
+                "__KUNADONOKAMI_MISSING_TOOL__: journalctl\n",
+                encoding="utf-8",
+            )
+            status = snapshot / "collection-status.txt"
+            status.write_text(
+                status.read_text(encoding="utf-8").replace(
+                    "0 journal-coverage.txt", "127 journal-coverage.txt"
+                ),
+                encoding="utf-8",
+            )
+
+            summary = reduce_snapshot(snapshot)
+            artifacts = {
+                item["name"]: item for item in summary["collection_health"]["artifacts"]
+            }
+            self.assertEqual(
+                artifacts["journal-coverage.txt"]["classification"], "missing_optional_tool"
+            )
+
+            coverage = summary["journal_coverage"]
+            self.assertFalse(coverage["collected"])
+            self.assertIsNone(coverage["earliest_retained"])
+            self.assertIn("journalctl", coverage["unavailable_reason"])
+            self.assertIn("not evidence that nothing happened", coverage["statement"])
+
+    def test_systemd_etc_listing_reports_symlink_targets(self) -> None:
+        units = reduce_snapshot(RFC3339_FIXTURE_DIR)["systemd_etc_units"]
+
+        self.assertEqual(units["entry_count"], 2)
+        self.assertEqual(units["regular_file_count"], 1)
+        self.assertEqual(units["symlink_count"], 1)
+        self.assertTrue(units["records_symlinks"])
+        self.assertEqual(
+            units["enabled_unit_symlinks"][0],
+            {
+                "mtime": "2026-05-18 00:01",
+                "path": "/etc/systemd/system/multi-user.target.wants/docker.service",
+                "target": "/lib/systemd/system/docker.service",
+            },
+        )
+
+    def test_systemd_etc_listing_without_types_is_marked_as_such(self) -> None:
+        """An older listing excluded symlinks, so it cannot speak for them."""
+        units = reduce_snapshot(FIXTURE_DIR)["systemd_etc_units"]
+
+        self.assertEqual(units["entry_count"], 1)
+        self.assertEqual(units["symlink_count"], 0)
+        self.assertFalse(units["records_symlinks"])
+
     def test_cli_writes_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "summary.json"
@@ -215,6 +570,57 @@ class ReduceSnapshotTest(unittest.TestCase):
             payload = json.loads(output_path.read_text(encoding="utf-8"))
             self.assertIn("collection_health", payload)
             self.assertIn("ssh_summary", payload)
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "collector needs bash")
+class CollectorArgumentTest(unittest.TestCase):
+    """The collector's own argument handling, which needs no VPS to exercise."""
+
+    def run_collector(self, *args: str, out_dir: Path | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(COLLECTOR), *args, *([str(out_dir)] if out_dir else [])],
+            capture_output=True,
+            text=True,
+            cwd=REPO_ROOT,
+        )
+
+    def test_since_spec_is_validated_before_anything_runs(self) -> None:
+        for spec in ("$(id)", "7 days ago; rm -rf /", "`id`", "-7 days"):
+            with self.subTest(spec=spec):
+                result = self.run_collector("--since", spec, out_dir=Path("/tmp/unused"))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("unsafe --since spec", result.stderr)
+        self.assertEqual(self.run_collector("--since").returncode, 2)
+
+    def test_since_spec_reaches_meta(self) -> None:
+        """The recorded spec is what the reducer reports as the time range."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # The collector runs privileged commands; a pass-through sudo keeps
+            # the run local, and the commands it cannot find here are exactly
+            # the missing-tool path the reducer already covers.
+            fake_bin = Path(tmpdir) / "bin"
+            fake_bin.mkdir()
+            (fake_bin / "sudo").write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
+            (fake_bin / "sudo").chmod(0o755)
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+
+            snapshot = Path(tmpdir) / "snapshot"
+            subprocess.run(
+                ["bash", str(COLLECTOR), "--since", "30 days ago", str(snapshot)],
+                capture_output=True,
+                text=True,
+                cwd=tmpdir,
+                env=env,
+            )
+            meta = (snapshot / "meta.txt").read_text(encoding="utf-8")
+            self.assertIn("journal_since=30 days ago\n", meta)
+            self.assertEqual(
+                reduce_snapshot(snapshot)["snapshot"]["time_range"], "since 30 days ago"
+            )
+
+    def test_since_defaults_to_seven_days(self) -> None:
+        source = COLLECTOR.read_text(encoding="utf-8")
+        self.assertIn('SINCE="7 days ago"', source)
 
 
 if __name__ == "__main__":

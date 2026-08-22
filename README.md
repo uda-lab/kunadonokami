@@ -67,7 +67,8 @@ The AI agent should only receive the extracted snapshot directory or reduced JSO
 
 > **Warning: snapshots are sensitive.**
 > Real snapshot archives can contain hostnames, usernames, IP addresses, listening
-> services, firewall topology, and your operational baseline. Do not commit real
+> services, firewall topology, container names and images, SSH key fingerprints
+> and their comments, patch level, and your operational baseline. Do not commit real
 > snapshots to a public repository and do not paste them into public AI sessions
 > without sanitisation. The `.gitignore` in this repository excludes
 > `security-snapshot-*/` and `security-snapshot-*.tar.gz` by default.

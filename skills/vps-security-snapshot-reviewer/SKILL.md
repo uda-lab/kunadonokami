@@ -30,6 +30,13 @@ A snapshot directory containing some or all of:
 - `lastb.txt`
 - `wtmpdb-last.txt`
 - `lslogins-failed.txt`
+- `journal-coverage.txt`
+- `docker-ps.txt`
+- `docker-images.txt`
+- `uptime.txt`
+- `reboot-required.txt`
+- `apt-upgradable.txt`
+- `authorized-keys.txt`
 - `reduced-security-summary.json`
 
 ## Hard rules
@@ -47,7 +54,11 @@ A snapshot directory containing some or all of:
 
 1. Read `meta.txt` first.
 2. If `reduced-security-summary.json` exists, use it as the primary index.
-3. Summarise snapshot scope and time range.
+3. Summarise snapshot scope and time range. State the window the journal
+   artifacts cover (`snapshot.time_range`) and what `journal_coverage` says the
+   journal still retains. An empty journal result for a period the journal no
+   longer holds is not evidence that nothing happened, and must not be reported
+   as reassurance.
 4. Review SSH events:
    - accepted logins,
    - accepted-login sources that overlap the fail2ban banned set,
@@ -83,7 +94,18 @@ A snapshot directory containing some or all of:
 10. Review privilege-equivalent group membership:
    - accounts in `sudo`, `docker`, or similar groups are effectively
      privileged even if they are not named `root`.
-11. Produce a concise report.
+11. Review container inventory: images in use, and ports published beyond the
+    loopback. Where the collector user is in the `docker` group, treat container
+    surface as host surface.
+12. Review patch and reboot state: pending security updates, a pending reboot,
+    and an uptime long enough that the running kernel predates them.
+13. Review accepted SSH keys: the fingerprint set, the file's mode and mtime,
+    and any key whose type or length is legacy. An `authorized_keys` unchanged
+    across the reviewed period is evidence that no key was added in it.
+14. Review units under `/etc/systemd/system`, including symlinks and their
+    targets, as a persistence surface. If `systemd_etc_units.records_symlinks`
+    is false, the listing excluded symlinks and cannot speak for them.
+15. Produce a concise report.
 
 ## Output format
 
@@ -121,3 +143,10 @@ Prioritised, minimal, non-destructive.
 - Unknown listening services are more important than repeated failed preauth noise.
 - Failed systemd units may indicate misconfiguration or failed persistence attempts; distinguish these carefully.
 - Recommendations must be reversible and manually approved.
+- An empty result is only evidence of absence inside the interval the snapshot
+  can speak to. Outside the journal's retained range, for artifacts classified
+  `missing_optional_tool`, `absent_optional`, or `unexpected_failure`, and for
+  any section carrying an `unavailable_reason`, say "cannot determine from this
+  snapshot" instead.
+- Counts drawn from a bounded listing are lower bounds. Where a section reports
+  `*_truncated` or a count flagged as not a total, say "at least N".

@@ -8,7 +8,11 @@ Do not provide offensive security instructions.
 
 Use the VPS Security Snapshot Reviewer skill.
 
-Input: the attached snapshot directory or reduced summary artifacts.
+Input: the attached snapshot directory or reduced summary artifacts. Each JSON
+artifact states its `artifact_profile`. An `agent-sanitised` one has had
+hostnames, accounts, addresses, key fingerprints, and container names replaced
+with stable pseudonyms; review it as it stands, and do not ask for the private
+form without saying which field you need and why.
 
 Tasks:
 

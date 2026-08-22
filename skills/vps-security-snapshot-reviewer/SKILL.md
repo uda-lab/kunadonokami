@@ -39,6 +39,20 @@ A snapshot directory containing some or all of:
 - `authorized-keys.txt`
 - `reduced-security-summary.json`
 
+Every JSON input states its own `artifact_profile`. A summary or delta stamped
+`agent-sanitised` has had hostnames, accounts, source addresses, key
+fingerprints, container names, and namespaced images replaced with stable
+pseudonyms (`host-1`, `user-2`, `source-3`, `key-1`), and carries a
+`sanitisation` block saying so. Review it exactly as you would the private
+form: counts, correlations, timestamps, ports, and configuration values are
+unchanged, and the same pseudonym always means the same value inside one
+document. Pseudonyms do not carry between documents.
+
+`docs/artifact-profiles.md` states which artifact belongs in which session and
+what each field costs. Ask for the least sensitive artifact that supports the
+review, and if a sanitised one is not enough, say which field is missing and
+why rather than asking for the private artifact by reflex.
+
 ## Hard rules
 
 - Never request SSH credentials.
@@ -47,6 +61,11 @@ A snapshot directory containing some or all of:
 - Never modify files.
 - Never suggest autonomous remediation.
 - Never provide offensive instructions.
+- Never ask the owner to paste a `private-reduced` artifact into a session they
+  do not control, and never quote a real identifier from one into a public
+  issue, pull request, or report.
+- Never treat a pseudonym as a real value: do not look one up, and do not claim
+  a `source-1` in one document is the `source-1` in another.
 - Treat `[preauth]` SSH failures as background noise unless patterns are unusual.
 - Focus on successful access, persistence, exposed services, privilege escalation, and configuration weakness.
 

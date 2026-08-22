@@ -72,6 +72,20 @@ The AI agent should only receive the extracted snapshot directory or reduced JSO
 > snapshots to a public repository and do not paste them into public AI sessions
 > without sanitisation. The `.gitignore` in this repository excludes
 > `security-snapshot-*/` and `security-snapshot-*.tar.gz` by default.
+>
+> **The reduced summary is not repo-safe either.** It quotes the same host
+> detail in reduced form, and the reducer stamps it `private-reduced` to say so.
+> For a session you do not fully control, hand over the sanitised profile
+> instead:
+>
+> ```bash
+> scripts/reduce-security-snapshot.py --profile agent SNAPSHOT_DIR
+> ```
+>
+> [`docs/artifact-profiles.md`](docs/artifact-profiles.md) is the one place that
+> says which artifact may go where, and what each field of the current output
+> costs. Sanitisation there is best-effort risk reduction, not a formal
+> anonymity guarantee.
 
 ## Design principle
 
@@ -94,6 +108,12 @@ scripts/diff-security-snapshots.py old-snapshot new-snapshot
 The delta names the interval it covers, and reports what it could not compare
 as unknown rather than as unchanged. It quotes the same host detail as the
 snapshots, so keep it as private as they are.
+
+To pseudonymise a summary or a delta that already exists:
+
+```bash
+scripts/sanitize-reduced-summary.py reduced-security-summary.json --output agent-summary.json
+```
 
 ## Status
 

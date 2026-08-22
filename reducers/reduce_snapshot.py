@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from reducers.artifact_profiles import PRIVATE_REDUCED, PROFILE_FIELD
 from reducers.policy_baseline import (
     AUTHORIZED_KEY_LISTING_LIMIT,
     NON_INTERACTIVE_SHELLS,
@@ -23,6 +24,7 @@ from reducers.policy_baseline import (
     load_policy,
     no_policy_summary,
 )
+from reducers.sanitize_summary import sanitize_document
 
 
 KNOWN_ARTIFACTS = {
@@ -1671,6 +1673,7 @@ def reduce_snapshot(snapshot_dir: Path, policy: Policy | None = None) -> dict[st
         findings.extend(policy_findings)
 
     summary = {
+        PROFILE_FIELD: PRIVATE_REDUCED,
         "snapshot": {
             "host": meta.get("host"),
             "date_utc": meta.get("date_utc"),
@@ -1730,7 +1733,10 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        help="Write JSON to this file. Defaults to <snapshot_dir>/reduced-security-summary.json",
+        help=(
+            "Write JSON to this file. Defaults to <snapshot_dir>/reduced-security-summary.json, "
+            "or <snapshot_dir>/agent-security-summary.json under --profile agent"
+        ),
     )
     parser.add_argument(
         "--policy",
@@ -1738,6 +1744,17 @@ def main(argv: Iterable[str] | None = None) -> int:
         help=(
             "Compare the snapshot against this baseline policy file. Without it no "
             "baseline is applied, and the summary says so."
+        ),
+    )
+    parser.add_argument(
+        "--profile",
+        choices=("private", "agent"),
+        default="private",
+        help=(
+            "Which artifact profile to write. 'private' (the default) quotes the host's "
+            "own names, addresses, and fingerprints and is as sensitive as the snapshot. "
+            "'agent' pseudonymises them for a session the owner does not control. See "
+            "docs/artifact-profiles.md."
         ),
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -1751,8 +1768,14 @@ def main(argv: Iterable[str] | None = None) -> int:
             return 2
 
     snapshot_dir = args.snapshot_dir.resolve()
-    output_path = args.output or (snapshot_dir / "reduced-security-summary.json")
     summary = reduce_snapshot(snapshot_dir, policy=policy)
+    # The two profiles get their own filenames. One overwriting the other in
+    # place would leave the owner unable to tell which document they are holding.
+    default_name = "reduced-security-summary.json"
+    if args.profile == "agent":
+        summary = sanitize_document(summary)
+        default_name = "agent-security-summary.json"
+    output_path = args.output or (snapshot_dir / default_name)
     write_json(output_path, summary)
     return 0
 

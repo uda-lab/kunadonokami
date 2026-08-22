@@ -40,9 +40,16 @@ reduced-security-summary.json
 Current entrypoints:
 
 ```text
-scripts/reduce-security-snapshot.py <snapshot-dir>
-scripts/diff-security-snapshots.py <old-snapshot-dir> <new-snapshot-dir>
+scripts/reduce-security-snapshot.py <snapshot-dir> [--profile private|agent]
+scripts/diff-security-snapshots.py <old-snapshot-dir> <new-snapshot-dir> [--profile private|agent]
+scripts/sanitize-reduced-summary.py <summary-or-delta.json> [--output PATH]
 ```
+
+Both reducers stamp their output `artifact_profile: "private-reduced"`, which is
+sensitive. `reducers/sanitize_summary.py` rewrites either document into the
+`agent-sanitised` profile by pseudonymising local identifiers deterministically;
+`docs/artifact-profiles.md` is the field-by-field policy it implements and the
+document to change first.
 
 The diff compares two snapshot directories rather than two reduced summaries:
 accounts and cron entries are collected but not reduced, so a summary-to-summary

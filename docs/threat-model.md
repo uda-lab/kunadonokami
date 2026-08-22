@@ -47,7 +47,12 @@ Snapshots may contain sensitive information:
 - deployment patterns,
 - operational baseline.
 
-Snapshots should be treated as sensitive artifacts.
+Snapshots should be treated as sensitive artifacts, and so is the reduced
+summary derived from one: it quotes the same material in reduced form.
+`docs/artifact-profiles.md` classifies every field of the current output and
+says which artifact may be handed to whom. Where a session is not fully private,
+the sanitised profile is the artifact to hand over, and it is best-effort risk
+reduction rather than a formal anonymity guarantee.
 
 Retaining an earlier snapshot so a later one can be compared against it retains
 that snapshot's sensitivity for as long as it is kept, and a delta between two
@@ -102,6 +107,7 @@ Keep private:
 
 The reducer reads such a baseline when it is given one with `--policy`, and the
 findings it derives quote the very items listed above. That file belongs beside
-the synthetic example as `policies/*.local.yml`, which is gitignored, and its
-findings belong to the private-reduced profile rather than to any agent-facing
-sanitised output.
+the synthetic example as `policies/*.local.yml`, which is gitignored. Its
+findings are private-reduced material; the sanitised profile keeps them, with
+the addresses, fingerprints, images, and accounts they name pseudonymised and
+the policy's own filename dropped.

@@ -129,8 +129,9 @@ material the snapshots themselves are kept out of the repository for. Name it
 `policies/<host>.local.yml`; `.gitignore` covers `policies/*.local.yml` and
 `.local.yaml`. The reduced summary records the policy's basename only, because
 the path names a local directory. Findings derived from a baseline quote
-concrete hosts, keys, and addresses, so they belong to the private-reduced
-profile rather than to anything an agent-facing sanitised profile emits.
+concrete hosts, keys, and addresses in their prose, so each one also records
+those items as `subjects`. That is what lets the sanitised profile pseudonymise
+them instead of parsing prose, and it drops the basename as well.
 
 Policy files are read by a strict parser for a small YAML subset — nested maps,
 lists of scalars, lists of field maps, scalars, `#` comments — so the repository
@@ -186,6 +187,26 @@ Keeping a snapshot for comparison means keeping its sensitivity. An old
 snapshot is exactly as revealing as a new one, and the delta quotes both:
 accounts, key fingerprints, addresses, images. Retained snapshots and the delta
 JSON stay local and uncommitted, like the reduced summary.
+
+### Choosing what to hand over
+
+The reducer and the differ write the `private-reduced` profile, which quotes the
+host's own names, accounts, addresses, fingerprints, and images. For a session
+that is not fully private and trusted, produce the sanitised profile instead:
+
+```bash
+scripts/reduce-security-snapshot.py --profile agent SNAPSHOT_DIR
+scripts/diff-security-snapshots.py --profile agent OLD_SNAPSHOT NEW_SNAPSHOT
+scripts/sanitize-reduced-summary.py reduced-security-summary.json --output agent-summary.json
+```
+
+The sanitiser pseudonymises deterministically rather than deleting, so counts
+and correlations survive: a repeated attacker source stays recognisably
+repeated, and an accepted login that overlaps a fail2ban ban still overlaps it.
+The mapping is per run and is not emitted, so pseudonyms do not carry between
+documents. `docs/artifact-profiles.md` is the one place stating what each field
+costs, which values are kept and why, and the rule for choosing an artifact:
+hand over the least sensitive one that still supports the review.
 
 ## Stage 4: AI-assisted review
 

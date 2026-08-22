@@ -173,8 +173,11 @@ class PlantedChangeTest(unittest.TestCase):
         self.assertEqual(keys(containers["added"], "container"), {"cache"})
         image = changes(containers["changed"], "container")[("web", "image")]
         self.assertEqual((image["old"], image["new"]), ("nginx:1.25", "nginx:1.27"))
-        self.assertEqual(keys(containers["added"], "image"), {"nginx:1.27", "redis:7"})
-        self.assertEqual(keys(containers["removed"], "image"), {"nginx:1.25"})
+        self.assertEqual(
+            keys(containers["added"], "image"),
+            {"nginx:1.27@00000000dddd", "redis:7@00000000eeee"},
+        )
+        self.assertEqual(keys(containers["removed"], "image"), {"nginx:1.25@00000000aaaa"})
         self.assertEqual(
             keys(containers["added"], "published_port"), {"0.0.0.0:6379->6379/tcp"}
         )
@@ -255,7 +258,10 @@ class UnknownRatherThanUnchangedTest(unittest.TestCase):
             self.assertEqual(changes(containers["changed"], "container"), {})
             # The image listing succeeded on both sides and still compares.
             self.assertTrue(containers["evidence"]["docker-images.txt"]["new"]["collected"])
-            self.assertEqual(keys(containers["added"], "image"), {"nginx:1.27", "redis:7"})
+            self.assertEqual(
+                keys(containers["added"], "image"),
+                {"nginx:1.27@00000000dddd", "redis:7@00000000eeee"},
+            )
 
     def test_an_unknown_scope_keeps_a_matching_category_out_of_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -307,6 +313,38 @@ class UnknownRatherThanUnchangedTest(unittest.TestCase):
         self.assertFalse(firewall["evidence"]["ufw-status.txt"]["old"]["collected"])
         self.assertEqual(firewall["unknown"], [])
         self.assertEqual(firewall["status"], "unchanged")
+
+    def test_dangling_images_are_not_collapsed_into_one(self) -> None:
+        """Every dangling image reports itself as <none>:<none>."""
+        rows = [
+            "nginx\t1.25\t00000000aaaa\t142MB\t2026-03-01 00:00:00 +0000 UTC",
+            "<none>\t<none>\t00000000f001\t20MB\t2026-03-02 00:00:00 +0000 UTC",
+            "<none>\t<none>\t00000000f002\t21MB\t2026-03-03 00:00:00 +0000 UTC",
+            "postgres\t16\t00000000bbbb\t431MB\t2026-03-01 00:00:00 +0000 UTC",
+        ]
+        gained = rows[:3] + ["<none>\t<none>\t00000000f003\t22MB\t2026-05-30 00:00:00 +0000 UTC"] + rows[3:]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshots = []
+            for name, listing in (("old", rows), ("new", gained)):
+                snapshot = copy_snapshot(tmpdir, OLD_FIXTURE, name)
+                (snapshot / "docker-images.txt").write_text(
+                    "# command: sudo bash -o pipefail -lc docker image ls | head -n 200\n"
+                    "# date_utc: 2026-05-20T00:00:00Z\n\n"
+                    f"total_images={len(listing)}\n# images\n" + "\n".join(listing) + "\n",
+                    encoding="utf-8",
+                )
+                snapshots.append(snapshot)
+
+            containers = diff_snapshots(*snapshots)["categories"]["containers"]
+
+            # The listing is not truncated, so nothing but the item comparison
+            # can report the new image.
+            self.assertEqual(
+                keys(containers["added"], "image"), {"<none>:<none>@00000000f003"}
+            )
+            self.assertEqual(keys(containers["removed"], "image"), set())
+            self.assertEqual(containers["status"], "changed")
 
     def test_an_older_snapshot_format_reports_what_it_cannot_speak_to(self) -> None:
         delta = diff_snapshots(LEGACY_FIXTURE, OLD_FIXTURE)

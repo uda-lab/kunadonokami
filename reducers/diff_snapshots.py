@@ -639,9 +639,8 @@ def diff_containers(old: SnapshotView, new: SnapshotView) -> dict[str, object]:
     if builder.scope("container_images", ["docker-images.txt"]):
         old_section = old.section("containers")
         new_section = new.section("containers")
-        builder.extend(
-            diff_entries("image", image_map(old_section), image_map(new_section), ("image_id",))
-        )
+        # The key already carries every field, so presence is the whole comparison.
+        builder.extend(diff_entries("image", image_map(old_section), image_map(new_section), ()))
         truncated = [
             side
             for side, section in (("old", old_section), ("new", new_section))
@@ -676,8 +675,20 @@ def container_map(section: dict[str, object]) -> dict[str, dict[str, object]]:
 
 
 def image_map(section: dict[str, object]) -> dict[str, dict[str, object]]:
+    """Images keyed by the identity of a listing row, not by its tag.
+
+    Every dangling image reports itself as <none>:<none>, and one image can
+    carry several tags, so neither the tag nor the id identifies a row on its
+    own. Keying by both keeps every image in the comparison; a rebuild under an
+    existing tag then reads as the old image leaving and a new one arriving,
+    which is what happened.
+    """
     return {
-        f"{item['repository']}:{item['tag']}": {"image_id": item["image_id"]}
+        f"{item['repository']}:{item['tag']}@{item['image_id']}": {
+            "repository": item["repository"],
+            "tag": item["tag"],
+            "image_id": item["image_id"],
+        }
         for item in section.get("images", [])
     }
 

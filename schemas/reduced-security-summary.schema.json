@@ -85,6 +85,10 @@
               "username": { "type": "string" },
               "source": { "type": "string" },
               "port": { "type": "string" },
+              "source_artifact": {
+                "type": "string",
+                "description": "The artifact the event was read from, whose collection health decides whether a baseline may compare it."
+              },
               "key_type": { "type": "string" }
             },
             "additionalProperties": true
@@ -339,6 +343,63 @@
           "type": "string",
           "description": "What interval the snapshot's journal artifacts can and cannot speak to."
         }
+      }
+    },
+    "policy_baseline": {
+      "type": "object",
+      "description": "What the run compared against a local baseline policy, and what it could not compare. Present whether or not a policy was supplied.",
+      "required": ["applied", "statement"],
+      "properties": {
+        "applied": {
+          "type": "boolean",
+          "description": "False when no --policy was given. No baseline finding was possible, which is not the same as a baseline that found nothing."
+        },
+        "policy_file": {
+          "type": ["string", "null"],
+          "description": "The policy file's basename. The path is not recorded: it names a local directory."
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["section", "status", "violation_count"],
+            "properties": {
+              "section": { "type": "string" },
+              "status": {
+                "type": "string",
+                "enum": ["evaluated", "cannot_determine"]
+              },
+              "expected_entry_count": { "type": "integer" },
+              "violation_count": { "type": "integer" },
+              "evidence_is_lower_bound": {
+                "type": "boolean",
+                "description": "True when the section read a truncated or partial listing, so no violations means none among the listed items."
+              },
+              "note": { "type": ["string", "null"] }
+            },
+            "additionalProperties": true
+          }
+        },
+        "violation_count": { "type": "integer" },
+        "cannot_determine_sections": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "lower_bound_sections": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "declared_but_not_evaluated": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Policy keys the reducer recognises but does not enforce."
+        },
+        "warnings": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Policy keys outside the vocabulary, which have no effect."
+        },
+        "statement": { "type": "string" }
       }
     },
     "findings": {

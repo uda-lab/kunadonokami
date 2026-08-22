@@ -26,6 +26,7 @@ from reducers.reduce_snapshot import (
     COMMAND_HEADER_RE,
     SYSTEMD_ENTRY_RE,
     SYSTEMD_LEGACY_ENTRY_RE,
+    parse_accounts,
     read_text,
     reduce_snapshot,
     strip_headers,
@@ -35,7 +36,6 @@ from reducers.reduce_snapshot import (
 
 DIFF_FORMAT_VERSION = 1
 
-PASSWD_ENTRY_RE = re.compile(r"^(?P<name>[^:#\s]+):(?P<uid>\d+):(?P<shell>\S*)$")
 # "ls -la /etc/cron*" prints one section per directory argument.
 CRON_SECTION_RE = re.compile(r"^(?P<path>/\S*):$")
 CRON_ENTRY_RE = re.compile(
@@ -121,22 +121,6 @@ def window_days(since_spec: str | None) -> float | None:
         return None
     unit = match.group("unit").lower().rstrip("s")
     return round(int(match.group("count")) * WINDOW_UNIT_DAYS[unit], 4)
-
-
-def parse_accounts(snapshot_dir: Path) -> dict[str, dict[str, object]]:
-    """Local accounts as name -> uid and login shell."""
-    accounts: dict[str, dict[str, object]] = {}
-    for line in strip_headers(read_text(snapshot_dir / "passwd-users.txt")).splitlines():
-        match = PASSWD_ENTRY_RE.match(line.strip())
-        if not match:
-            continue
-        uid = int(match.group("uid"))
-        accounts[match.group("name")] = {
-            "uid": uid,
-            "shell": match.group("shell"),
-            "uid_zero": uid == 0,
-        }
-    return accounts
 
 
 def parse_cron_entries(snapshot_dir: Path) -> dict[str, dict[str, object]]:

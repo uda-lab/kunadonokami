@@ -99,7 +99,60 @@ Examples:
 * report patch and reboot state,
 * list accepted SSH key fingerprints with the file's mode and mtime,
 * state what interval the journal artifacts can speak to,
-* classify collection health and expected optional-tool absence.
+* classify collection health and expected optional-tool absence,
+* compare the host against a local policy baseline when one is supplied.
+
+### Comparing against a policy baseline
+
+A snapshot answers "what is on this host". Whether that is expected is a
+question about the owner's baseline, which the snapshot cannot hold: only the
+owner knows which address their laptop dials in from, which key fingerprint sits
+on it, which container they started. State that in a policy file and pass it:
+
+```bash
+scripts/reduce-security-snapshot.py --policy policies/vps.local.yml SNAPSHOT_DIR
+```
+
+The baseline sections are `ssh.known_source_addresses` and
+`ssh.known_source_networks`, `ssh.authorized_key_fingerprints`,
+`listening.expected_services`, `containers.expected`,
+`accounts.expected_interactive_users`, and `accounts.expected_sudo_users`.
+Anything outside them becomes a finding that names the item — the address, the
+fingerprint, the proto/port/process, the image, the username — at the severity
+the policy's `severity:` map assigns. `policies/example-policy.yml` documents
+every section with synthetic values and lists the severity names and their
+defaults.
+
+**A real policy lives beside the example and is never committed.** It names
+addresses, key fingerprints, services, and accounts, which is exactly the
+material the snapshots themselves are kept out of the repository for. Name it
+`policies/<host>.local.yml`; `.gitignore` covers `policies/*.local.yml` and
+`.local.yaml`. The reduced summary records the policy's basename only, because
+the path names a local directory. Findings derived from a baseline quote
+concrete hosts, keys, and addresses, so they belong to the private-reduced
+profile rather than to anything an agent-facing sanitised profile emits.
+
+Policy files are read by a strict parser for a small YAML subset — nested maps,
+lists of scalars, lists of field maps, scalars, `#` comments — so the repository
+stays stdlib-only. A file outside that subset is rejected with the line that
+caused it rather than half-read. Keys outside the vocabulary are reported as
+warnings in the summary and as an `info` finding, because a misspelled baseline
+key would otherwise be silently no baseline at all, and a host with no baseline
+looks exactly like a host with nothing to report.
+
+That is also why the summary always carries a `policy_baseline` block. Without
+`--policy` it records `applied: false`: no comparison was made, which is not the
+same as a comparison that found nothing. With a policy, a section whose evidence
+was not collected — a failed `docker ps`, an absent `authorized-keys.txt`, no
+SSH log at all — is reported as `cannot_determine`, never as a pass. A section
+read from a truncated listing is marked as a lower bound: a violation found in
+the listed portion stands, while the absence of one covers the listed portion
+only. The same rule governs the SSH source baseline when one log collected and
+another failed — the baseline compares the logins the healthy artifacts hold and
+reports the rest as uncompared, rather than either flagging an event a half
+written log happens to contain or letting a failed log pass for a clean
+comparison. The sudo baseline is a lower bound by construction, since the
+snapshot records group membership for the collector user alone.
 
 ### Comparing against a previous snapshot
 

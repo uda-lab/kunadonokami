@@ -201,11 +201,35 @@
     },
     "counterSide": {
       "type": "object",
-      "required": ["value", "window", "window_days", "per_day"],
+      "required": [
+        "value",
+        "requested_window",
+        "coverage_start",
+        "coverage_days",
+        "coverage_basis",
+        "coverage_unknown_reason",
+        "per_day"
+      ],
       "properties": {
         "value": { "type": ["integer", "null"] },
-        "window": { "type": ["string", "null"] },
-        "window_days": { "type": ["number", "null"] },
+        "requested_window": {
+          "type": ["string", "null"],
+          "description": "The --since spec the collector asked for, which is not necessarily what the evidence covers."
+        },
+        "coverage_start": {
+          "type": ["string", "null"],
+          "description": "Start of the interval the counts actually cover, once journal retention is taken into account."
+        },
+        "coverage_days": { "type": ["number", "null"] },
+        "coverage_basis": {
+          "type": ["string", "null"],
+          "enum": ["requested_window", "journal_retention", null],
+          "description": "Which limit decided the covered interval: the requested window, or what journald still held."
+        },
+        "coverage_unknown_reason": {
+          "type": ["string", "null"],
+          "description": "Why no rate is stated. A raw auth.log copy or unrecorded journal retention leaves per_day null rather than dividing by a window the evidence does not support."
+        },
         "per_day": { "type": ["number", "null"] }
       }
     }

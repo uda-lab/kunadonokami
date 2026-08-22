@@ -443,6 +443,74 @@ class DiffMetadataTest(unittest.TestCase):
         self.assertIn("sensitive", diff_snapshots(OLD_FIXTURE, NEW_FIXTURE)["diff"]["sensitivity"])
 
 
+class ActivityRateTest(unittest.TestCase):
+    """The denominator has to be the interval the evidence covers."""
+
+    def counters(self, old: Path, new: Path) -> dict[str, dict[str, object]]:
+        delta = diff_snapshots(old, new)
+        return {item["name"]: item for item in delta["activity_rates"]["counters"]}
+
+    def test_the_requested_window_is_the_denominator_when_the_journal_reaches_back(self) -> None:
+        failed = self.counters(OLD_FIXTURE, NEW_FIXTURE)["failed_auth_count"]
+
+        self.assertEqual(failed["new"]["coverage_days"], 14.0)
+        self.assertEqual(failed["new"]["coverage_basis"], "requested_window")
+        self.assertEqual(failed["new"]["per_day"], round(3 / 14, 4))
+
+    def test_short_journal_retention_shortens_the_denominator(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            new = copy_snapshot(tmpdir, NEW_FIXTURE, "new")
+            rewrite(
+                new / "journal-coverage.txt",
+                "2026-05-06T00:00:00+00:00 sanitized-host systemd[1]",
+                "2026-05-27T00:00:00+00:00 sanitized-host systemd[1]",
+            )
+
+            failed = self.counters(OLD_FIXTURE, new)["failed_auth_count"]
+
+            # 14 days were asked for; journald held seven.
+            self.assertEqual(failed["new"]["requested_window"], "14 days ago")
+            self.assertEqual(failed["new"]["coverage_days"], 7.0)
+            self.assertEqual(failed["new"]["coverage_basis"], "journal_retention")
+            self.assertEqual(failed["new"]["per_day"], round(3 / 7, 4))
+
+    def test_a_raw_auth_log_copy_leaves_the_rate_unknown(self) -> None:
+        """--include-raw-auth-log copies whatever logrotate left, over no stated span."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            new = copy_snapshot(tmpdir, NEW_FIXTURE, "new")
+            (new / "auth.log.txt").write_text(
+                "Jun  1 00:00:01 sanitized-host sshd[3001]: Accepted publickey for deployer "
+                "from source-a.example.invalid port 50100 ssh2: ED25519 SHA256:sanitized\n"
+                "Jun  1 00:00:05 sanitized-host sshd[3005]: Failed password for invalid user "
+                "oracle from source-g.example.invalid port 50400 ssh2\n",
+                encoding="utf-8",
+            )
+
+            delta = diff_snapshots(OLD_FIXTURE, new)
+            failed = {
+                item["name"]: item for item in delta["activity_rates"]["counters"]
+            }["failed_auth_count"]
+
+            self.assertIsNone(failed["new"]["per_day"])
+            self.assertIsNone(failed["new"]["coverage_days"])
+            self.assertIn("log rotation", failed["new"]["coverage_unknown_reason"])
+            # The count itself is still reported; only the rate is withheld.
+            self.assertIsNotNone(failed["new"]["value"])
+            self.assertIsNone(failed["per_day_change"])
+            self.assertIn(
+                "ssh_activity_rate", {item["scope"] for item in delta["activity_rates"]["unknown"]}
+            )
+
+    def test_unrecorded_journal_retention_leaves_the_rate_unknown(self) -> None:
+        """Without retention, a window that was asked for is not one that was covered."""
+        counters = self.counters(LEGACY_FIXTURE, OLD_FIXTURE)
+        old_side = counters["failed_auth_count"]["old"]
+
+        self.assertIsNone(old_side["per_day"])
+        self.assertIn("journal retention", old_side["coverage_unknown_reason"])
+        self.assertEqual(old_side["requested_window"], "7 days ago")
+
+
 @unittest.skipIf(jsonschema is None, "jsonschema is not installed")
 class SchemaTest(unittest.TestCase):
     @classmethod

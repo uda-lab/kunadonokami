@@ -119,11 +119,15 @@ because a change of unknown age reads as a recent one.
 It also states what it could not compare. An artifact one snapshot collected
 and the other did not is reported as unknown, never as unchanged: the other
 collector may simply never have looked. Counters that only grow with traffic —
-ban totals, event counts — are reported as rates over each snapshot's own
-journal window instead of being subtracted, because the two windows need not be
-the same length or even overlap. An artifact that was collected before and is
-failing now is reported as a change in its own right, since it changes what the
-next review can see.
+ban totals, event counts — are reported as rates instead of being subtracted,
+because the two snapshots count over their own windows, which need not be the
+same length or even overlap. The denominator is the interval a snapshot's
+journal actually covers, not the one `--since` asked for: journald may hold
+less, and `--include-raw-auth-log` copies a file whose span log rotation
+decides. Where that interval cannot be established the rate is left unknown
+rather than divided by a window the evidence does not support. An artifact that
+was collected before and is failing now is reported as a change in its own
+right, since it changes what the next review can see.
 
 Keeping a snapshot for comparison means keeping its sensitivity. An old
 snapshot is exactly as revealing as a new one, and the delta quotes both:

@@ -17,7 +17,7 @@ import argparse
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -45,6 +45,8 @@ CRON_ENTRY_RE = re.compile(
 # The clause an older collector's find command lacked, so its listing could
 # never have contained a symlink.
 SYSTEMD_SYMLINK_CLAUSE_RE = re.compile(r"-type\s+l\b")
+# "Journal begins at Wed 2026-05-06 00:00:00 UTC" - a weekday, then the stamp.
+JOURNAL_BEGINS_TIMESTAMP_RE = re.compile(r"(?P<stamp>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
 NFT_TABLE_RE = re.compile(r"^table\s+(?P<family>\S+)\s+(?P<name>\S+)\s*\{")
 NFT_CHAIN_RE = re.compile(r"^\s+chain\s+(?P<name>\S+)\s*\{")
 # journal windows are recorded as a --since spec, not as a duration.
@@ -90,9 +92,9 @@ WINDOWED_SSH_COUNTERS = (
 )
 
 WINDOWED_COUNT_NOTE = (
-    "Counted over each snapshot's own journal window, not over the interval "
-    "between the snapshots, so the two values are rates to compare rather than "
-    "a total to subtract."
+    "Counted over the interval each snapshot's own journal covers, not over the "
+    "interval between the snapshots, so the two values are rates to compare "
+    "rather than a total to subtract."
 )
 BAN_EVENT_NOTE = (
     "Ban events are read from whatever fail2ban log rotation still holds, which "
@@ -561,6 +563,8 @@ def diff_persistence(old: SnapshotView, new: SnapshotView) -> dict[str, object]:
 def diff_firewall(old: SnapshotView, new: SnapshotView) -> dict[str, object]:
     builder = CategoryBuilder(old, new)
 
+    # A host runs one of these, or none of them, so a firewall the snapshot
+    # never had a tool for is not missing evidence.
     posture_artifacts = ["nft-list-ruleset.txt", "ufw-status.txt", "iptables-save.txt"]
     if builder.scope("firewall_posture", posture_artifacts, sources="alternative_sources"):
         old_posture = old.section("firewall_posture")
@@ -731,20 +735,125 @@ def diff_collection_health(old: SnapshotView, new: SnapshotView) -> dict[str, ob
     return builder.build()
 
 
+@dataclass
+class Coverage:
+    """The interval a snapshot's event counts actually cover.
+
+    Not the interval that was asked for: journald can hold less than the
+    --since spec requested, and a raw auth.log copy holds whatever logrotate
+    left, which the snapshot does not record. Dividing a count by the requested
+    window in either case states a rate the evidence does not support.
+    """
+
+    days: float | None = None
+    start: str | None = None
+    basis: str | None = None
+    requested_window: str | None = None
+    unknown_reason: str | None = None
+
+
+def parse_journal_timestamp(value: str | None) -> datetime | None:
+    """Read the earliest retained entry, in either shape journalctl prints."""
+    parsed = parse_utc(value)
+    if parsed:
+        return parsed
+    if not value:
+        return None
+    # "Journal begins at Wed 2026-05-06 00:00:00 UTC" keeps a weekday and a
+    # zone name, neither of which fromisoformat accepts.
+    match = JOURNAL_BEGINS_TIMESTAMP_RE.search(value)
+    if not match:
+        return None
+    try:
+        stamp = datetime.strptime(match.group("stamp"), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return stamp.replace(tzinfo=timezone.utc)
+
+
+def event_coverage(view: SnapshotView) -> Coverage:
+    """Derive the interval a snapshot's SSH event counts can be divided by."""
+    requested = view.section("snapshot").get("journal_since")
+    coverage = Coverage(requested_window=requested)
+
+    if uses_raw_auth_log(view):
+        coverage.unknown_reason = (
+            "the snapshot copied the raw /var/log/auth.log, whose span is set by log "
+            "rotation and is not recorded, so the counts cover an unknown interval"
+        )
+        return coverage
+
+    collected_at = parse_utc(view.section("snapshot").get("date_utc"))
+    requested_days = window_days(requested)
+    if collected_at is None or requested_days is None:
+        coverage.unknown_reason = (
+            "the collection time or the requested journal window could not be read, "
+            "so the interval the counts cover is unknown"
+        )
+        return coverage
+
+    journal = view.section("journal_coverage")
+    retained_from = parse_journal_timestamp(journal.get("earliest_retained"))
+    if not journal.get("collected") or retained_from is None:
+        coverage.unknown_reason = (
+            "journal retention was not recorded, so the counts cannot be shown to "
+            "cover the whole window that was requested"
+        )
+        return coverage
+
+    requested_from = collected_at - timedelta(days=requested_days)
+    effective_from = max(requested_from, retained_from)
+    days = round((collected_at - effective_from).total_seconds() / 86400, 4)
+    if days <= 0:
+        coverage.unknown_reason = (
+            "the retained journal ends before the snapshot was collected, so the "
+            "counts cover no interval that can be divided by"
+        )
+        return coverage
+
+    coverage.days = days
+    coverage.start = effective_from.isoformat()
+    coverage.basis = "journal_retention" if effective_from > requested_from else "requested_window"
+    return coverage
+
+
+def uses_raw_auth_log(view: SnapshotView) -> bool:
+    """Whether the events were read from a raw auth.log rather than a journal query.
+
+    The collector's --include-raw-auth-log mode copies the file with no command
+    header, which is what tells the two modes apart after the fact.
+    """
+    if "auth.log.txt" not in view.section("ssh_summary").get("source_artifacts_used", []):
+        return False
+    return not COMMAND_HEADER_RE.search(read_text(view.path / "auth.log.txt"))
+
+
+def counter_side(value: object, coverage: Coverage | None, comparable: bool) -> dict[str, object]:
+    return {
+        "value": value if comparable else None,
+        "requested_window": coverage.requested_window if coverage else None,
+        "coverage_start": coverage.start if coverage else None,
+        "coverage_days": coverage.days if coverage else None,
+        "coverage_basis": coverage.basis if coverage else None,
+        "coverage_unknown_reason": coverage.unknown_reason if coverage else None,
+        "per_day": rate(value, coverage.days) if comparable and coverage else None,
+    }
+
+
 def counter_entry(
     name: str,
     measure: str,
     old_value: object,
     new_value: object,
-    old_window: str | None,
-    new_window: str | None,
+    old_coverage: Coverage | None,
+    new_coverage: Coverage | None,
     comparable: bool,
     note: str,
 ) -> dict[str, object]:
-    old_days = window_days(old_window)
-    new_days = window_days(new_window)
-    old_rate = rate(old_value, old_days)
-    new_rate = rate(new_value, new_days)
+    old_side = counter_side(old_value, old_coverage, comparable)
+    new_side = counter_side(new_value, new_coverage, comparable)
+    old_rate = old_side["per_day"]
+    new_rate = new_side["per_day"]
     delta = (
         new_value - old_value
         if comparable and isinstance(old_value, int) and isinstance(new_value, int)
@@ -754,22 +863,12 @@ def counter_entry(
         "name": name,
         "measure": measure,
         "comparable": comparable,
-        "old": {
-            "value": old_value if comparable else None,
-            "window": old_window,
-            "window_days": old_days,
-            "per_day": old_rate if comparable else None,
-        },
-        "new": {
-            "value": new_value if comparable else None,
-            "window": new_window,
-            "window_days": new_days,
-            "per_day": new_rate if comparable else None,
-        },
+        "old": old_side,
+        "new": new_side,
         "delta": delta,
         "per_day_change": (
             round(new_rate - old_rate, 4)
-            if comparable and old_rate is not None and new_rate is not None
+            if isinstance(old_rate, float) and isinstance(new_rate, float)
             else None
         ),
         "note": note,
@@ -812,8 +911,21 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
         "ssh_activity", SSH_LOG_ARTIFACTS, "the SSH log", sources="alternative_sources"
     )
 
-    old_window = old.section("snapshot").get("journal_since")
-    new_window = new.section("snapshot").get("journal_since")
+    old_coverage = event_coverage(old)
+    new_coverage = event_coverage(new)
+    for side, coverage in (("old", old_coverage), ("new", new_coverage)):
+        if coverage.unknown_reason:
+            unknown.append(
+                {
+                    "scope": "ssh_activity_rate",
+                    "artifacts": ["journal-coverage.txt", "auth.log.txt", "meta.txt"],
+                    "reason": (
+                        f"the {side} snapshot states no interval its SSH counts cover: "
+                        f"{coverage.unknown_reason}"
+                    ),
+                }
+            )
+
     old_ssh = old.section("ssh_summary")
     new_ssh = new.section("ssh_summary")
     for name in WINDOWED_SSH_COUNTERS:
@@ -823,8 +935,8 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
                 measure="windowed_count",
                 old_value=old_ssh.get(name),
                 new_value=new_ssh.get(name),
-                old_window=old_window,
-                new_window=new_window,
+                old_coverage=old_coverage,
+                new_coverage=new_coverage,
                 comparable=ssh_comparable,
                 note=WINDOWED_COUNT_NOTE,
             )
@@ -839,8 +951,8 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
             measure="log_derived_count",
             old_value=old.section("fail2ban").get("aggregate_ban_event_count"),
             new_value=new.section("fail2ban").get("aggregate_ban_event_count"),
-            old_window=None,
-            new_window=None,
+            old_coverage=None,
+            new_coverage=None,
             comparable=log_comparable,
             note=BAN_EVENT_NOTE,
         )
@@ -855,8 +967,8 @@ def build_activity_rates(old: SnapshotView, new: SnapshotView) -> dict[str, obje
             measure="gauge",
             old_value=old.section("fail2ban").get("sshd_banned_count"),
             new_value=new.section("fail2ban").get("sshd_banned_count"),
-            old_window=None,
-            new_window=None,
+            old_coverage=None,
+            new_coverage=None,
             comparable=jail_comparable,
             note=GAUGE_NOTE,
         )

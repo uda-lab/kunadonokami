@@ -640,9 +640,12 @@ class PolicyBaselineTest(unittest.TestCase):
         self.assertEqual(baseline["sections"], [])
         self.assertEqual(baseline["violation_count"], 0)
         self.assertIn("not evidence that the host matches one", baseline["statement"])
-        self.assertEqual(
-            summary["findings"], reduce_snapshot(RFC3339_FIXTURE_DIR)["findings"]
+        # A baseline the host matches adds nothing, which is what makes the
+        # policy-free run's findings the unchanged ones.
+        matching = reduce_snapshot(
+            RFC3339_FIXTURE_DIR, policy=load_policy(POLICY_FIXTURE_DIR / "matching-rfc3339.yml")
         )
+        self.assertEqual(summary["findings"], matching["findings"])
 
     def test_every_violation_names_its_item_at_the_policy_severity(self) -> None:
         policy = load_policy(POLICY_FIXTURE_DIR / "violating-rfc3339.yml")

@@ -76,7 +76,31 @@ PAM_AUTH_RE = re.compile(
     r"pam_\w+\(sshd(?::auth)?\): authentication failure;",
     re.IGNORECASE,
 )
-SOURCE_TOKEN_RE = re.compile(r"(?:from|rhost=)\s*(?P<source>\S+)", re.IGNORECASE)
+# OpenSSH writes the peer address in several shapes. Order matters: the
+# "invalid user <name> <addr>" form also contains a "from" whose next token is
+# the word "invalid", so the specific patterns must be tried first.
+SOURCE_PATTERNS = (
+    re.compile(r"rhost=(?P<source>\S+)"),
+    re.compile(
+        r"\b(?:invalid|authenticating)\s+user\s+\S+\s+(?P<source>\S+)\s+port\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bfrom\s+(?P<source>\S+)", re.IGNORECASE),
+    re.compile(r"\bby\s+(?P<source>\S+)\s+port\b", re.IGNORECASE),
+)
+# Tokens that follow "from" in a message where the address comes later.
+SOURCE_STOPWORDS = frozenset({"invalid", "authenticating", "user"})
+PREAUTH_USER_RE = re.compile(
+    r"\b(?:invalid|authenticating)\s+user\s+(?P<user>\S+)", re.IGNORECASE
+)
+# sshd shares this prefix across AllowUsers, DenyUsers, AllowGroups, and
+# DenyGroups rejections, so the reason has to be read before attributing a
+# denial to a specific directive.
+ACCESS_DENIED_RE = re.compile(
+    r"User\s+(?P<user>\S+)\s+from\s+(?P<source>\S+)\s+not allowed because\s+(?P<reason>.+)",
+    re.IGNORECASE,
+)
+ALLOWUSERS_REASON_RE = re.compile(r"not listed in AllowUsers", re.IGNORECASE)
 COMMAND_HEADER_RE = re.compile(r"^#\s*command:\s*(?P<command>.*)$", re.MULTILINE)
 # A reader that closes the pipe early, which is what makes SIGPIPE expected.
 BOUNDED_READER_RE = re.compile(r"\|\s*(?:head|tail)\b")
@@ -311,9 +335,13 @@ def hash_message(message: str) -> str:
 
 
 def extract_source(message: str) -> str | None:
-    match = SOURCE_TOKEN_RE.search(message)
-    if match:
-        return match.group("source")
+    for pattern in SOURCE_PATTERNS:
+        match = pattern.search(message)
+        if match:
+            source = match.group("source")
+            if source.lower() in SOURCE_STOPWORDS:
+                continue
+            return source
     return None
 
 
@@ -391,6 +419,8 @@ def parse_ssh_summary(snapshot_dir: Path, fail2ban_banned_sources: set[str]) -> 
     targeted_usernames: Counter[str] = Counter()
     failed_auth_count = 0
     invalid_user_count = 0
+    access_denied_count = 0
+    allowusers_denied_count = 0
     root_auth_attempt_count = 0
     preauth_disconnect_count = 0
     protocol_error_count = 0
@@ -458,13 +488,29 @@ def parse_ssh_summary(snapshot_dir: Path, fail2ban_banned_sources: set[str]) -> 
                 root_auth_attempt_count += 1
             continue
 
+        denied = ACCESS_DENIED_RE.search(message)
+        if denied:
+            access_denied_count += 1
+            if ALLOWUSERS_REASON_RE.search(denied.group("reason")):
+                allowusers_denied_count += 1
+            user = denied.group("user")
+            source_counts[denied.group("source")] += 1
+            targeted_usernames[user] += 1
+            if user == "root":
+                root_auth_attempt_count += 1
+            continue
+
         if "[preauth]" in message.lower():
             preauth_disconnect_count += 1
             source = extract_source(message)
             if source:
                 source_counts[source] += 1
-            if "root" in message.lower():
-                root_auth_attempt_count += 1
+            preauth_user = PREAUTH_USER_RE.search(message)
+            if preauth_user:
+                user = preauth_user.group("user")
+                targeted_usernames[user] += 1
+                if user == "root":
+                    root_auth_attempt_count += 1
             continue
 
         if any(token in message.lower() for token in ("kex_exchange_identification", "unable to negotiate", "bad protocol version", "banner exchange")):
@@ -473,6 +519,14 @@ def parse_ssh_summary(snapshot_dir: Path, fail2ban_banned_sources: set[str]) -> 
             if source:
                 source_counts[source] += 1
             continue
+
+        # Unclassified but addressed events - "Connection closed by <addr>",
+        # "Timeout before authentication for connection from <addr>" - still
+        # tell a reviewer who is touching the host, so they belong in the
+        # source tally even though they get no dedicated counter.
+        source = extract_source(message)
+        if source:
+            source_counts[source] += 1
 
     accepted_overlap = sorted(
         {item["source"] for item in accepted_logins if item["source"] in fail2ban_banned_sources}
@@ -487,6 +541,8 @@ def parse_ssh_summary(snapshot_dir: Path, fail2ban_banned_sources: set[str]) -> 
         "accepted_logins": accepted_logins,
         "failed_auth_count": failed_auth_count,
         "invalid_user_count": invalid_user_count,
+        "access_denied_count": access_denied_count,
+        "allowusers_denied_count": allowusers_denied_count,
         "root_auth_attempt_count": root_auth_attempt_count,
         "preauth_disconnect_count": preauth_disconnect_count,
         "protocol_error_count": protocol_error_count,

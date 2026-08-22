@@ -138,6 +138,28 @@ class ReduceSnapshotTest(unittest.TestCase):
             self.assertEqual(artifacts["journal-ssh.txt"]["classification"], "unexpected_failure")
             self.assertEqual(artifacts["journal-ssh.txt"]["reason"], "command exited nonzero")
 
+    def test_sigpipe_is_only_excused_for_bounded_commands(self) -> None:
+        """141 from a direct command means it was interrupted, possibly truncated."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            status = snapshot / "collection-status.txt"
+            status.write_text(
+                status.read_text(encoding="utf-8").replace(
+                    "0 journal-ssh.txt", "141 journal-ssh.txt"
+                ),
+                encoding="utf-8",
+            )
+
+            artifacts = {
+                item["name"]: item
+                for item in reduce_snapshot(snapshot)["collection_health"]["artifacts"]
+            }
+            # journalctl is invoked directly - nothing closes its pipe.
+            self.assertEqual(artifacts["journal-ssh.txt"]["classification"], "unexpected_failure")
+            # last.txt records "last -a | head -200", so its 141 stays excused.
+            self.assertEqual(artifacts["last.txt"]["classification"], "ok")
+
     def test_cli_writes_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             output_path = Path(tmpdir) / "summary.json"

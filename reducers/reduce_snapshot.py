@@ -77,6 +77,9 @@ PAM_AUTH_RE = re.compile(
     re.IGNORECASE,
 )
 SOURCE_TOKEN_RE = re.compile(r"(?:from|rhost=)\s*(?P<source>\S+)", re.IGNORECASE)
+COMMAND_HEADER_RE = re.compile(r"^#\s*command:\s*(?P<command>.*)$", re.MULTILINE)
+# A reader that closes the pipe early, which is what makes SIGPIPE expected.
+BOUNDED_READER_RE = re.compile(r"\|\s*(?:head|tail)\b")
 # Artifacts the collector writes without recording a status line for them.
 STATUS_EXEMPT_ARTIFACTS = frozenset({"collection-status.txt", "meta.txt"})
 # 127: command not found. 141: 128 + SIGPIPE, i.e. a bounded reader closed the pipe.
@@ -166,6 +169,16 @@ def detect_missing_tool(body: str) -> str | None:
     return None
 
 
+def command_is_bounded(raw_body: str) -> bool:
+    """Report whether the artifact's recorded command pipes into a bounded reader.
+
+    Only such a command can legitimately die of SIGPIPE. A direct command that
+    exits 141 was interrupted, and its artifact may be truncated.
+    """
+    header = COMMAND_HEADER_RE.search(raw_body)
+    return bool(header and BOUNDED_READER_RE.search(header.group("command")))
+
+
 def detect_empty_expected(name: str, body: str) -> bool:
     normalized = body.strip()
     if not normalized:
@@ -190,7 +203,8 @@ def classify_artifact(
     spec = KNOWN_ARTIFACTS[name]
     required = not spec["optional"]
     present = artifact.exists()
-    body = strip_headers(read_text(artifact)) if present else ""
+    raw_body = read_text(artifact) if present else ""
+    body = strip_headers(raw_body) if present else ""
     exit_code = status_map.get(name)
     missing_tool = detect_missing_tool(body)
     wrapper_exit_mismatch = exit_code == 0 and bool(missing_tool)
@@ -241,7 +255,7 @@ def classify_artifact(
             missing_tool=missing_tool,
         )
 
-    if exit_code == EXIT_SIGPIPE:
+    if exit_code == EXIT_SIGPIPE and command_is_bounded(raw_body):
         return ArtifactHealth(
             name=name,
             required=required,

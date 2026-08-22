@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -93,6 +94,49 @@ class ReduceSnapshotTest(unittest.TestCase):
         self.assertEqual(
             ssh_summary["accepted_login_sources_overlapping_fail2ban_bans"]["count"], 1
         )
+
+    def test_collection_health_does_not_invent_failures(self) -> None:
+        """Healthy artifacts must not be reported as failed collections."""
+        summary = reduce_snapshot(RFC3339_FIXTURE_DIR)
+        health = summary["collection_health"]
+        artifacts = {item["name"]: item for item in health["artifacts"]}
+
+        self.assertEqual(health["classification_counts"].get("unexpected_failure", 0), 0)
+
+        # A journal body mentioning "No such file or directory" is still a
+        # complete collection, not a missing tool.
+        self.assertEqual(artifacts["journal-ssh.txt"]["classification"], "ok")
+        self.assertEqual(artifacts["auth.log.txt"]["classification"], "ok")
+        # 141 is SIGPIPE from a bounded reader, not a failure.
+        self.assertEqual(artifacts["last.txt"]["exit_code"], 141)
+        self.assertEqual(artifacts["last.txt"]["classification"], "ok")
+        # meta.txt has no status line by design.
+        self.assertEqual(artifacts["meta.txt"]["classification"], "ok")
+        # Exit 127 identifies an absent optional tool whatever the host locale
+        # reports, and the structured marker still works on its own.
+        self.assertEqual(artifacts["ufw-status.txt"]["classification"], "missing_optional_tool")
+        self.assertEqual(artifacts["lastb.txt"]["classification"], "missing_optional_tool")
+        self.assertEqual(artifacts["lastb.txt"]["missing_tool"], "lastb")
+
+    def test_collection_health_still_reports_real_failures(self) -> None:
+        """A required artifact that genuinely failed must stay a failure."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            status = snapshot / "collection-status.txt"
+            status.write_text(
+                status.read_text(encoding="utf-8").replace(
+                    "0 journal-ssh.txt", "2 journal-ssh.txt"
+                ),
+                encoding="utf-8",
+            )
+
+            artifacts = {
+                item["name"]: item
+                for item in reduce_snapshot(snapshot)["collection_health"]["artifacts"]
+            }
+            self.assertEqual(artifacts["journal-ssh.txt"]["classification"], "unexpected_failure")
+            self.assertEqual(artifacts["journal-ssh.txt"]["reason"], "command exited nonzero")
 
     def test_cli_writes_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

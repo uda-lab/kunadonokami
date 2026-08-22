@@ -1,6 +1,5 @@
 # collection-status
 # date_utc: 2026-05-20T00:00:00Z
-0 meta.txt
 0 journal-ssh.txt
 0 journal-sshd.txt
 0 auth.log.txt
@@ -16,8 +15,8 @@
 0 sshd_config.txt
 0 sshd_config_d_ls.txt
 0 sshd_config_d.txt
-127 last.txt
-0 lastb.txt
+141 last.txt
+127 lastb.txt
 0 wtmpdb-last.txt
 0 lslogins-failed.txt
 0 passwd-users.txt

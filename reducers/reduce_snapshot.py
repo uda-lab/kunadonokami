@@ -77,6 +77,11 @@ PAM_AUTH_RE = re.compile(
     re.IGNORECASE,
 )
 SOURCE_TOKEN_RE = re.compile(r"(?:from|rhost=)\s*(?P<source>\S+)", re.IGNORECASE)
+# Artifacts the collector writes without recording a status line for them.
+STATUS_EXEMPT_ARTIFACTS = frozenset({"collection-status.txt", "meta.txt"})
+# 127: command not found. 141: 128 + SIGPIPE, i.e. a bounded reader closed the pipe.
+EXIT_COMMAND_NOT_FOUND = 127
+EXIT_SIGPIPE = 141
 STATUS_LINE_RE = re.compile(r"^(?P<code>-?\d+)\s+(?P<name>\S+)$")
 MISSING_TOOL_MARKER_RE = re.compile(r"__KUNADONOKAMI_MISSING_TOOL__:\s*(?P<tool>\S+)")
 FAIL2BAN_BANNED_RE = re.compile(r"Currently banned:\s*(?P<count>\d+)", re.IGNORECASE)
@@ -130,20 +135,33 @@ def parse_collection_status(text: str) -> dict[str, int]:
     return status
 
 
+MISSING_TOOL_TEXT_PATTERNS = (
+    r"(?i)\bcommand not found\b",
+    r"(?i)\bnot found\b",
+    r"(?i)\bno such file or directory\b",
+    r"(?i)\bunknown command\b",
+    r"(?i)\bunit \S+ could not be found\b",
+)
+
+
 def detect_missing_tool(body: str) -> str | None:
+    """Identify an artifact whose command never ran because its tool is absent.
+
+    The structured marker is authoritative. The text patterns are a fallback for
+    wrappers that swallow the failure into exit 0, and they are matched only
+    against the first non-empty line: a missing tool reports itself immediately,
+    whereas a collected log can mention the same words at any depth. Scanning the
+    whole body misclassifies healthy artifacts - an sshd journal containing
+    "lastlog_openseek: ... No such file or directory" is a complete collection,
+    not a missing tool.
+    """
     marker = MISSING_TOOL_MARKER_RE.search(body)
     if marker:
         return marker.group("tool")
 
-    patterns = [
-        r"(?i)\bcommand not found\b",
-        r"(?i)\bnot found\b",
-        r"(?i)\bno such file or directory\b",
-        r"(?i)\bunknown command\b",
-        r"(?i)\bunit \S+ could not be found\b",
-    ]
-    for pattern in patterns:
-        if re.search(pattern, body):
+    first_line = next((line for line in body.splitlines() if line.strip()), "")
+    for pattern in MISSING_TOOL_TEXT_PATTERNS:
+        if re.search(pattern, first_line):
             return "unknown"
     return None
 
@@ -188,7 +206,7 @@ def classify_artifact(
         )
 
     if exit_code is None:
-        if name == "collection-status.txt":
+        if name in STATUS_EXEMPT_ARTIFACTS:
             return ArtifactHealth(
                 name=name,
                 required=required,
@@ -206,6 +224,9 @@ def classify_artifact(
             reason="artifact missing from collection-status.txt",
         )
 
+    if exit_code == EXIT_COMMAND_NOT_FOUND and missing_tool is None:
+        missing_tool = "unknown"
+
     if missing_tool:
         classification = "missing_optional_tool" if spec["optional"] else "unexpected_failure"
         reason = "expected optional tool missing" if spec["optional"] else "required command missing"
@@ -218,6 +239,16 @@ def classify_artifact(
             reason=reason,
             wrapper_exit_mismatch=wrapper_exit_mismatch,
             missing_tool=missing_tool,
+        )
+
+    if exit_code == EXIT_SIGPIPE:
+        return ArtifactHealth(
+            name=name,
+            required=required,
+            present=True,
+            exit_code=exit_code,
+            classification="ok",
+            reason="artifact collected successfully, output bounded by a downstream reader",
         )
 
     if exit_code != 0:

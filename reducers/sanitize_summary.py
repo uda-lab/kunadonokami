@@ -166,6 +166,8 @@ INTERNAL_NETWORKS = tuple(
 _IPV4_CANDIDATE = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\d)")
 _IPV6_CANDIDATE = re.compile(r"(?<![\w:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
 _IMAGE_PSEUDONYM = re.compile(r"^image-\d+$")
+# The directory a `.ssh` lives in is named after the account that owns it.
+_HOME_ACCOUNT_RE = re.compile(r"(?:^|/)([^/]+)/\.ssh(?:/|$)")
 
 
 class SanitisationError(RuntimeError):
@@ -454,10 +456,42 @@ def _register_image_row(row: dict, pseudonyms: Pseudonyms) -> None:
 
 
 def _register_key(row: dict, pseudonyms: Pseudonyms) -> None:
-    pseudonym = pseudonyms.register(row.get("fingerprint"), "key")
-    if pseudonym is None:
+    pseudonyms.register(row.get("fingerprint"), "key")
+    _register_key_comment(row.get("comment"), pseudonyms)
+
+
+def _register_key_comment(value: object, pseudonyms: Pseudonyms) -> None:
+    """A key comment gets its own number rather than the key's.
+
+    Numbering by comment keeps two comments on one fingerprint - the two sides
+    of a comment that changed between snapshots - distinguishable. Naming both
+    after the key would collapse the change into `changed from X to X`.
+    """
+    pseudonyms.register(value, "key-comment", family="key_comment")
+
+
+def _register_key_file_location(
+    path: object, owner: object, pseudonyms: Pseudonyms
+) -> None:
+    """The account whose home holds `authorized_keys`, and the file's owner.
+
+    Collected with sudo, the file can belong to an account that appears nowhere
+    else in the summary: no login of its own, not the collector. Registering it
+    from the path and the owner is what keeps `/home/<account>/.ssh` and
+    `<account>:<group>` from carrying a name past everything else.
+    """
+    text = _text(path)
+    if text is not None:
+        match = _HOME_ACCOUNT_RE.search(text)
+        if match:
+            _register_user(match.group(1), pseudonyms)
+    text = _text(owner)
+    if text is None:
         return
-    pseudonyms.assign(row.get("comment"), f"{pseudonym}-comment", "key_comment")
+    account, separator, group = text.partition(":")
+    _register_user(account, pseudonyms)
+    if separator:
+        _register_group(group, pseudonyms)
 
 
 def _register_count_keys(items: object, register, pseudonyms: Pseudonyms) -> None:
@@ -482,7 +516,7 @@ def _register_subject(subject: dict, pseudonyms: Pseudonyms) -> None:
     elif kind == "authorized_key":
         pseudonyms.register(value, "key")
     elif kind == "authorized_key_comment":
-        pseudonyms.register(value, "key-comment", family="key_comment")
+        _register_key_comment(value, pseudonyms)
     elif kind == "container":
         _register_container(value, pseudonyms)
     elif kind == "image":
@@ -535,7 +569,9 @@ def _collect_summary(summary: dict, pseudonyms: Pseudonyms) -> None:
     for row in containers.get("images") or []:
         _register_image_row(row, pseudonyms)
 
-    for row in (summary.get("authorized_keys") or {}).get("keys") or []:
+    keys = summary.get("authorized_keys") or {}
+    _register_key_file_location(keys.get("path"), keys.get("owner"), pseudonyms)
+    for row in keys.get("keys") or []:
         _register_key(row, pseudonyms)
 
     baseline = summary.get("policy_baseline") or {}
@@ -582,6 +618,19 @@ def _collect_diff_entry(entry: dict, pseudonyms: Pseudonyms) -> None:
         row = dict(fields)
         row.setdefault("fingerprint", key)
         _register_key(row, pseudonyms)
+        if entry.get("field") == "comment":
+            # A changed entry carries the two comments in old/new and no fields
+            # payload at all, so the key alone would leave both of them behind.
+            for value in values:
+                _register_key_comment(value, pseudonyms)
+    elif kind == "authorized_keys_file":
+        _register_key_file_location(fields.get("path"), fields.get("owner"), pseudonyms)
+        field = entry.get("field")
+        for value in values:
+            if field == "path":
+                _register_key_file_location(value, None, pseudonyms)
+            elif field == "owner":
+                _register_key_file_location(None, value, pseudonyms)
     elif kind == "container":
         _register_container(key, pseudonyms)
         _register_image(fields.get("image"), pseudonyms)

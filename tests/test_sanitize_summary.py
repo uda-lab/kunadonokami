@@ -601,6 +601,64 @@ class PseudonymCollisionTest(unittest.TestCase):
         self.assertEqual(len(set(names)), 2)
 
 
+class KeyOwnershipTest(unittest.TestCase):
+    """`authorized_keys` names accounts the rest of the summary never mentions."""
+
+    def summary_with_key_owner(self, path: str, owner: str) -> dict:
+        summary = private_summary()
+        summary["authorized_keys"]["path"] = path
+        summary["authorized_keys"]["owner"] = owner
+        return summary
+
+    def test_an_account_known_only_from_the_key_file_is_pseudonymised(self) -> None:
+        summary = self.summary_with_key_owner(
+            "/home/keyowner/.ssh/authorized_keys", "keyowner:keyowner"
+        )
+
+        sanitised = sanitize_document(summary)
+        blob = json.dumps(sanitised)
+
+        self.assertNotIn("keyowner", blob)
+        self.assertRegex(sanitised["authorized_keys"]["path"], r"^/home/user-\d+/\.ssh/authorized_keys$")
+        self.assertRegex(sanitised["authorized_keys"]["owner"], r"^user-\d+:user-\d+$")
+
+    def test_a_home_outside_slash_home_is_still_covered(self) -> None:
+        summary = self.summary_with_key_owner(
+            "/srv/deploy/keyowner/.ssh/authorized_keys", "keyowner:staff"
+        )
+
+        sanitised = sanitize_document(summary)
+
+        self.assertNotIn("keyowner", json.dumps(sanitised))
+        self.assertIn("staff", sanitised["authorized_keys"]["owner"])
+
+    def test_a_root_owned_key_file_reads_as_root(self) -> None:
+        summary = self.summary_with_key_owner("/root/.ssh/authorized_keys", "root:root")
+
+        sanitised = sanitize_document(summary)
+
+        self.assertEqual(sanitised["authorized_keys"]["path"], "/root/.ssh/authorized_keys")
+        self.assertEqual(sanitised["authorized_keys"]["owner"], "root:root")
+
+    def test_two_comments_on_one_key_stay_two_comments(self) -> None:
+        summary = private_summary()
+        summary["authorized_keys"]["keys"].append(
+            {
+                "bits": 256,
+                "fingerprint": "SHA256:AAAAopsadminkeytwo",
+                "comment": "opsadmin@laptop",
+                "type": "ED25519",
+            }
+        )
+
+        comments = [
+            key["comment"] for key in sanitize_document(summary)["authorized_keys"]["keys"]
+        ]
+
+        self.assertEqual(len(set(comments)), 2)
+        self.assertNotIn("thinkpad-x1", json.dumps(comments))
+
+
 class SanitisedFixtureSummaryTest(unittest.TestCase):
     """The same rules over the reducer's real output for a repository fixture."""
 
@@ -669,6 +727,58 @@ class SanitisedDiffTest(unittest.TestCase):
 
     def test_the_delta_stops_calling_itself_as_sensitive_as_the_snapshot(self) -> None:
         self.assertIn("agent-sanitised profile", self.sanitised["diff"]["sensitivity"])
+
+    def test_a_comment_that_changed_on_a_known_key_is_pseudonymised(self) -> None:
+        """The changed entry carries the comments in old/new and no fields at all."""
+        delta = diff_snapshots(RFC3339_FIXTURE_DIR, LATER_FIXTURE_DIR)
+        delta["categories"]["ssh"]["changed"].append(
+            {
+                "kind": "authorized_key",
+                "key": "SHA256:sanitizedfingerprintone",
+                "field": "comment",
+                "old": "owner@thinkpad-x1",
+                "new": "owner@newlaptop",
+            }
+        )
+
+        sanitised = sanitize_document(delta)
+        entry = next(
+            item
+            for item in sanitised["categories"]["ssh"]["changed"]
+            if item["kind"] == "authorized_key" and item.get("field") == "comment"
+        )
+        blob = json.dumps(sanitised)
+
+        self.assertNotIn("thinkpad-x1", blob)
+        self.assertNotIn("newlaptop", blob)
+        self.assertNotEqual(entry["old"], entry["new"])
+        self.assertTrue(entry["key"].startswith("key-"))
+
+    def test_a_key_file_that_changed_hands_is_pseudonymised(self) -> None:
+        delta = diff_snapshots(RFC3339_FIXTURE_DIR, LATER_FIXTURE_DIR)
+        delta["categories"]["ssh"]["changed"].extend(
+            [
+                {
+                    "kind": "authorized_keys_file",
+                    "key": "authorized_keys",
+                    "field": "path",
+                    "old": "/home/keyowner/.ssh/authorized_keys",
+                    "new": "/home/otherowner/.ssh/authorized_keys",
+                },
+                {
+                    "kind": "authorized_keys_file",
+                    "key": "authorized_keys",
+                    "field": "owner",
+                    "old": "keyowner:keyowner",
+                    "new": "otherowner:otherowner",
+                },
+            ]
+        )
+
+        blob = json.dumps(sanitize_document(delta))
+
+        self.assertNotIn("keyowner", blob)
+        self.assertNotIn("otherowner", blob)
 
     def test_the_interval_and_the_rates_survive(self) -> None:
         self.assertEqual(

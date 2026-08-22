@@ -49,6 +49,11 @@ Snapshots may contain sensitive information:
 
 Snapshots should be treated as sensitive artifacts.
 
+Retaining an earlier snapshot so a later one can be compared against it retains
+that snapshot's sensitivity for as long as it is kept, and a delta between two
+snapshots quotes both. Treat retained snapshots and the delta as the same class
+of artifact as the snapshot itself.
+
 Key material itself is never collected: `authorized_keys` is recorded as
 `ssh-keygen -lf` fingerprints. A fingerprint still identifies a key, and a key
 comment usually names a person or a machine, so both stay inside the sensitive

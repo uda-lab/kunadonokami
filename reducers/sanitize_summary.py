@@ -677,10 +677,6 @@ def _ordered(document: dict) -> dict:
     return ordered
 
 
-# Kept under its module name for callers that only handle summaries.
-sanitize_summary = sanitize_document
-
-
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(

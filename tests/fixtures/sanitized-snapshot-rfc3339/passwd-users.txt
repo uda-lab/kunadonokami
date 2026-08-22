@@ -3,3 +3,4 @@
 
 root:0:/bin/bash
 deployer:1000:/bin/bash
+retired:1002:/bin/bash

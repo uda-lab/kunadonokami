@@ -1,0 +1,14 @@
+# command: sudo bash -o pipefail -lc echo "coverage_tool=journalctl"; echo "# earliest_retained"; journalctl --no-pager --output short-iso --utc 2>/dev/null | head -n 3; echo "# disk_usage"; journalctl --disk-usage 2>&1 | head -n 5; echo "# boots"; journalctl --list-boots --no-pager --utc 2>&1 | head -n 50
+# date_utc: 2026-06-03T00:00:00Z
+
+coverage_tool=journalctl
+# earliest_retained
+2026-05-06T00:00:00+00:00 sanitized-host systemd[1]: Started Session 1 of user deployer.
+2026-05-06T00:00:02+00:00 sanitized-host systemd[1]: Reached target Multi-User System.
+2026-05-06T00:00:05+00:00 sanitized-host cron[512]: (CRON) INFO (pidfile fd = 3)
+# disk_usage
+Archived and active journals take up 344.0M in the file system.
+# boots
+IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY
+ -1 3f2b1c9d4e5a6b7c8d9e0f1a2b3c4d5e Wed 2026-05-06 00:00:00 UTC Sun 2026-05-17 12:00:00 UTC
+  0 a1b2c3d4e5f60718293a4b5c6d7e8f90 Sun 2026-05-17 12:05:00 UTC Wed 2026-05-20 00:00:00 UTC

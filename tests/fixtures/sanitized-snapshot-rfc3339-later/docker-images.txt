@@ -1,0 +1,9 @@
+# command: sudo bash -o pipefail -lc out="$(docker image ls --format "{{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.Size}}\t{{.CreatedAt}}" 2>&1)"; rc=$?; if [ "$rc" -ne 0 ]; then echo "docker_error_exit=$rc"; printf "%s\n" "$out"; exit "$rc"; fi; echo "total_images=$(printf "%s" "$out" | grep -c . || true)"; echo "# images"; printf "%s\n" "$out" | head -n 200
+# date_utc: 2026-06-03T00:00:00Z
+
+total_images=4
+# images
+nginx	1.27	00000000dddd	145MB	2026-05-25 00:00:00 +0000 UTC
+postgres	16	00000000bbbb	431MB	2026-03-01 00:00:00 +0000 UTC
+redis	7	00000000eeee	41MB	2026-05-25 00:00:00 +0000 UTC
+registry.example.invalid/batch	2026-04	00000000cccc	88MB	2026-04-02 00:00:00 +0000 UTC

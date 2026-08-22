@@ -1,0 +1,10 @@
+# command: sudo fail2ban-client status sshd
+# date_utc: 2026-06-03T00:00:00Z
+
+Status for the jail: sshd
+|- Filter
+|  |- Currently failed: 9
+|  `- Total failed: 21
+`- Actions
+   |- Currently banned: 4
+   `- Banned IP list: source-a.example.invalid source-z.example.invalid source-g.example.invalid source-h.example.invalid

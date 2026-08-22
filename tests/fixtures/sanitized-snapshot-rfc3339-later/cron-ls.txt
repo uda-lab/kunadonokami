@@ -1,0 +1,11 @@
+# command: sudo bash -o pipefail -lc ls -la /etc/cron* 2>/dev/null
+# date_utc: 2026-06-03T00:00:00Z
+
+-rw-r--r-- 1 root root 1042 Jun 13  2025 /etc/crontab
+
+/etc/cron.d:
+total 16
+drwxr-xr-x   2 root root   64 Jun 01 00:00 .
+drwxr-xr-x 111 root root 8192 May 18 00:00 ..
+-rw-r--r--   1 root root  290 May 19  2025 anacron
+-rw-r--r--   1 root root  118 Jun 01 00:00 backup

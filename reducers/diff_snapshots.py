@@ -23,6 +23,7 @@ from typing import Iterable, Sequence
 
 from reducers.reduce_snapshot import (
     COLLECTED_CLASSIFICATIONS,
+    COMMAND_HEADER_RE,
     SYSTEMD_ENTRY_RE,
     SYSTEMD_LEGACY_ENTRY_RE,
     read_text,
@@ -41,6 +42,9 @@ CRON_ENTRY_RE = re.compile(
     r"^(?P<mode>[bcdlps-][rwxsStT-]{9}[.+@]?)\s+\d+\s+(?P<owner>\S+)\s+(?P<group>\S+)\s+"
     r"(?P<size>\d+)\s+(?P<mtime>\w{3}\s+\d{1,2}\s+(?:\d{2}:\d{2}|\s*\d{4}))\s+(?P<name>.+)$"
 )
+# The clause an older collector's find command lacked, so its listing could
+# never have contained a symlink.
+SYSTEMD_SYMLINK_CLAUSE_RE = re.compile(r"-type\s+l\b")
 NFT_TABLE_RE = re.compile(r"^table\s+(?P<family>\S+)\s+(?P<name>\S+)\s*\{")
 NFT_CHAIN_RE = re.compile(r"^\s+chain\s+(?P<name>\S+)\s*\{")
 # journal windows are recorded as a --since spec, not as a duration.
@@ -167,12 +171,18 @@ def parse_systemd_entries(snapshot_dir: Path) -> tuple[dict[str, dict[str, objec
     """Unit files and enabling symlinks under /etc/systemd/system.
 
     The third value is False for an older listing that recorded regular files
-    only: such a listing cannot speak for symlinks at all.
+    only: such a listing cannot speak for symlinks at all. The recorded command
+    decides that, because a listing that happens to be empty looks the same in
+    both formats while only one of them ever looked for a symlink.
     """
     files: dict[str, dict[str, object]] = {}
     symlinks: dict[str, dict[str, object]] = {}
-    records_symlinks = True
-    for raw in strip_headers(read_text(snapshot_dir / "systemd-etc-ls.txt")).splitlines():
+    body = read_text(snapshot_dir / "systemd-etc-ls.txt")
+    header = COMMAND_HEADER_RE.search(body)
+    records_symlinks = bool(header and SYSTEMD_SYMLINK_CLAUSE_RE.search(header.group("command")))
+    if not header:
+        records_symlinks = True
+    for raw in strip_headers(body).splitlines():
         line = raw.strip()
         if not line:
             continue

@@ -285,6 +285,32 @@ class UnknownRatherThanUnchangedTest(unittest.TestCase):
         self.assertEqual(keys(categories["accounts"]["added"], "user"), {"retired"})
         self.assertIn("containers", delta["summary"]["unknown_categories"])
 
+    def test_an_empty_old_format_listing_still_cannot_speak_for_symlinks(self) -> None:
+        """An empty listing looks alike in both formats; the command does not."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old = copy_snapshot(tmpdir, OLD_FIXTURE, "old")
+            (old / "systemd-etc-ls.txt").write_text(
+                "# command: sudo bash -o pipefail -lc find /etc/systemd/system -maxdepth 2 "
+                '-type f -printf "%TY-%Tm-%Td %TH:%TM %p\\n" | sort\n'
+                "# date_utc: 2026-05-20T00:00:00Z\n\n",
+                encoding="utf-8",
+            )
+
+            persistence = diff_snapshots(old, NEW_FIXTURE)["categories"]["persistence"]
+
+            self.assertIn(
+                "systemd_unit_symlinks", {item["scope"] for item in persistence["unknown"]}
+            )
+            self.assertEqual(keys(persistence["added"], "systemd_unit_symlink"), set())
+            # The regular files the old command did list still compare.
+            self.assertEqual(
+                keys(persistence["added"], "systemd_unit_file"),
+                {
+                    "/etc/systemd/system/ssh.service.d/override.conf",
+                    "/etc/systemd/system/telemetry.service",
+                },
+            )
+
     def test_a_bounded_listing_cannot_speak_for_what_it_cut_off(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             new = copy_snapshot(tmpdir, NEW_FIXTURE, "new")

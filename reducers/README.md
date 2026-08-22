@@ -41,7 +41,7 @@ Current entrypoints:
 
 ```text
 scripts/reduce-security-snapshot.py <snapshot-dir> [--profile private|agent]
-scripts/diff-security-snapshots.py <old-snapshot-dir> <new-snapshot-dir>
+scripts/diff-security-snapshots.py <old-snapshot-dir> <new-snapshot-dir> [--profile private|agent]
 scripts/sanitize-reduced-summary.py <summary-or-delta.json> [--output PATH]
 ```
 

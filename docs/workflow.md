@@ -196,6 +196,7 @@ that is not fully private and trusted, produce the sanitised profile instead:
 
 ```bash
 scripts/reduce-security-snapshot.py --profile agent SNAPSHOT_DIR
+scripts/diff-security-snapshots.py --profile agent OLD_SNAPSHOT NEW_SNAPSHOT
 scripts/sanitize-reduced-summary.py reduced-security-summary.json --output agent-summary.json
 ```
 

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from reducers.artifact_profiles import PRIVATE_REDUCED, PROFILE_FIELD
+from reducers.sanitize_summary import sanitize_document
 from reducers.reduce_snapshot import (
     COLLECTED_CLASSIFICATIONS,
     COMMAND_HEADER_RE,
@@ -1116,9 +1117,22 @@ def main(argv: Iterable[str] | None = None) -> int:
         type=Path,
         help="Write JSON to this file. Defaults to standard output.",
     )
+    parser.add_argument(
+        "--profile",
+        choices=("private", "agent"),
+        default="private",
+        help=(
+            "Which artifact profile to write. 'private' (the default) quotes the hosts' "
+            "own names, addresses, and fingerprints and is as sensitive as the snapshots. "
+            "'agent' pseudonymises them for a session the owner does not control. See "
+            "docs/artifact-profiles.md."
+        ),
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     delta = diff_snapshots(args.old, args.new)
+    if args.profile == "agent":
+        delta = sanitize_document(delta)
     if args.output:
         write_json(args.output, delta)
     else:

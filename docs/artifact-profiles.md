@@ -35,8 +35,9 @@ The same document with local identifiers pseudonymised, produced by
 `reducers/sanitize_summary.py`:
 
 ```bash
-# during reduction
+# during reduction, or while comparing two snapshots
 scripts/reduce-security-snapshot.py --profile agent SNAPSHOT_DIR
+scripts/diff-security-snapshots.py --profile agent OLD_SNAPSHOT NEW_SNAPSHOT
 
 # or over a summary or a delta that already exists
 scripts/sanitize-reduced-summary.py reduced-security-summary.json --output agent-summary.json

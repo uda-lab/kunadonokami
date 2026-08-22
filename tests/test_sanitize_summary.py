@@ -668,6 +668,19 @@ class CliTest(unittest.TestCase):
             self.assertEqual(private[PROFILE_FIELD], PRIVATE_REDUCED)
             self.assertEqual(agent[PROFILE_FIELD], AGENT_SANITISED)
 
+    def test_the_differ_sanitises_in_process_with_profile_agent(self) -> None:
+        result = self.run_script(
+            "diff-security-snapshots.py",
+            str(RFC3339_FIXTURE_DIR),
+            str(LATER_FIXTURE_DIR),
+            "--profile",
+            "agent",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)[PROFILE_FIELD], AGENT_SANITISED)
+        self.assertNotIn("sanitized-host", result.stdout)
+
     def test_the_standalone_sanitiser_matches_the_in_process_one(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             private = Path(tmpdir) / "summary.json"

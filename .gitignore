@@ -16,3 +16,6 @@ kunadonokami-snapshot-*.tar.gz
 
 # Coding agents
 AGENTS.md
+
+# Python bytecode cache.
+__pycache__/

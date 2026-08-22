@@ -14,9 +14,24 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 COLLECTOR = REPO_ROOT / "scripts" / "collect-vps-security-snapshot.sh"
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sanitized-snapshot-issue6"
 RFC3339_FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sanitized-snapshot-rfc3339"
+LATER_FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "sanitized-snapshot-rfc3339-later"
+POLICY_FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "policies"
+SCHEMA_PATH = REPO_ROOT / "schemas" / "reduced-security-summary.schema.json"
 
 sys.path.insert(0, str(REPO_ROOT))
 
+try:
+    import jsonschema
+except ImportError:  # pragma: no cover - exercised by whether the package exists
+    jsonschema = None
+
+from reducers.policy_baseline import (
+    Evidence,
+    Observation,
+    PolicyError,
+    evaluate,
+    load_policy,
+)
 from reducers.reduce_snapshot import SSH_LINE_RE, reduce_snapshot
 
 
@@ -570,6 +585,359 @@ class ReduceSnapshotTest(unittest.TestCase):
             payload = json.loads(output_path.read_text(encoding="utf-8"))
             self.assertIn("collection_health", payload)
             self.assertIn("ssh_summary", payload)
+
+
+class PolicyBaselineTest(unittest.TestCase):
+    """Comparison against a locally held baseline, and what it refuses to claim."""
+
+    def policy_findings(self, summary: dict) -> list[dict]:
+        """Findings the baseline added, i.e. those a policy-free run does not have."""
+        baseline_free = {
+            (finding["title"], finding["evidence"])
+            for finding in reduce_snapshot(RFC3339_FIXTURE_DIR)["findings"]
+        }
+        return [
+            finding
+            for finding in summary["findings"]
+            if (finding["title"], finding["evidence"]) not in baseline_free
+        ]
+
+    def write_policy(self, directory: Path, body: str, name: str = "policy.yml") -> Path:
+        path = directory / name
+        path.write_text(body, encoding="utf-8")
+        return path
+
+    def test_a_matching_policy_produces_no_violation(self) -> None:
+        policy = load_policy(POLICY_FIXTURE_DIR / "matching-rfc3339.yml")
+        summary = reduce_snapshot(RFC3339_FIXTURE_DIR, policy=policy)
+
+        baseline = summary["policy_baseline"]
+        self.assertTrue(baseline["applied"])
+        self.assertEqual(baseline["policy_file"], "matching-rfc3339.yml")
+        self.assertEqual(baseline["violation_count"], 0)
+        self.assertEqual(baseline["cannot_determine_sections"], [])
+        self.assertEqual(baseline["warnings"], [])
+        self.assertEqual(
+            [item["section"] for item in baseline["sections"]],
+            [
+                "ssh.known_source_addresses",
+                "ssh.authorized_key_fingerprints",
+                "listening.expected_services",
+                "containers.expected",
+                "accounts.expected_interactive_users",
+                "accounts.expected_sudo_users",
+            ],
+        )
+        self.assertTrue(all(item["status"] == "evaluated" for item in baseline["sections"]))
+        self.assertEqual(self.policy_findings(summary), [])
+
+    def test_no_policy_leaves_behaviour_unchanged_and_says_so(self) -> None:
+        summary = reduce_snapshot(RFC3339_FIXTURE_DIR)
+        baseline = summary["policy_baseline"]
+
+        self.assertFalse(baseline["applied"])
+        self.assertIsNone(baseline["policy_file"])
+        self.assertEqual(baseline["sections"], [])
+        self.assertEqual(baseline["violation_count"], 0)
+        self.assertIn("not evidence that the host matches one", baseline["statement"])
+        self.assertEqual(
+            summary["findings"], reduce_snapshot(RFC3339_FIXTURE_DIR)["findings"]
+        )
+
+    def test_every_violation_names_its_item_at_the_policy_severity(self) -> None:
+        policy = load_policy(POLICY_FIXTURE_DIR / "violating-rfc3339.yml")
+        summary = reduce_snapshot(RFC3339_FIXTURE_DIR, policy=policy)
+        findings = self.policy_findings(summary)
+        self.assertEqual(summary["policy_baseline"]["violation_count"], len(findings))
+
+        expected = {
+            # section, the item the finding must name, the policy's severity
+            "ssh.known_source_addresses": ("source-a.example.invalid", "critical"),
+            "ssh.authorized_key_fingerprints": ("SHA256:sanitizedfingerprinttwo", "medium"),
+            "listening.public": ("avahi-daemon", "high"),
+            "listening.loopback": ("postgres", "info"),
+            "containers.name": ("batch", "low"),
+            "containers.image": ("postgres:16", "low"),
+            "accounts.expected_interactive_users": ("retired", "high"),
+            "accounts.expected_sudo_users": ("agent", "critical"),
+        }
+        for section, (item, severity) in expected.items():
+            with self.subTest(section=section):
+                named = [
+                    finding
+                    for finding in findings
+                    if item in finding["title"] or item in finding["evidence"]
+                ]
+                self.assertTrue(named, f"no finding names {item}")
+                self.assertTrue(
+                    any(finding["severity"] == severity for finding in named),
+                    f"{item} is not reported at {severity}",
+                )
+
+        sections = {item["section"]: item for item in summary["policy_baseline"]["sections"]}
+        self.assertEqual(sections["ssh.known_source_addresses"]["violation_count"], 1)
+        self.assertEqual(sections["listening.expected_services"]["violation_count"], 2)
+        self.assertEqual(sections["containers.expected"]["violation_count"], 2)
+
+    def test_the_baseline_catches_the_drift_the_later_snapshot_holds(self) -> None:
+        """The same baseline over a later snapshot names what appeared since."""
+        policy = load_policy(POLICY_FIXTURE_DIR / "matching-rfc3339.yml")
+        summary = reduce_snapshot(LATER_FIXTURE_DIR, policy=policy)
+        reported = " ".join(
+            f"{finding['title']} {finding['evidence']}" for finding in summary["findings"]
+        )
+
+        for item in (
+            "SHA256:sanitizedfingerprintthree",
+            "tcp/8080",
+            "redis:7",
+            "builder",
+            "svc-backup",
+        ):
+            with self.subTest(item=item):
+                self.assertIn(item, reported)
+        self.assertEqual(summary["policy_baseline"]["cannot_determine_sections"], [])
+
+    def test_a_network_covers_the_addresses_inside_it(self) -> None:
+        """CIDR entries match by containment; anything else matches literally."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            policy = load_policy(
+                self.write_policy(
+                    Path(tmpdir),
+                    "ssh:\n"
+                    "  known_source_networks:\n"
+                    "    - 198.51.100.0/24\n"
+                    "    - 2001:db8::/32\n",
+                )
+            )
+            evidence = Evidence(
+                accepted_logins=Observation(
+                    items=[
+                        {"source": "198.51.100.42", "username": "deployer", "timestamp": "t"},
+                        {"source": "2001:db8::5", "username": "deployer", "timestamp": "t"},
+                        {"source": "203.0.113.9", "username": "deployer", "timestamp": "t"},
+                    ]
+                ),
+                authorized_keys=Observation(items=[]),
+                listening_services=Observation(items=[]),
+                containers=Observation(items=[]),
+                interactive_accounts=Observation(items=[]),
+                privileged_accounts=Observation(items=[]),
+            )
+            findings, baseline = evaluate(policy, evidence)
+
+            self.assertEqual(baseline["violation_count"], 1)
+            self.assertIn("203.0.113.9", findings[0]["title"])
+
+    def test_an_uncollected_section_cannot_be_determined(self) -> None:
+        """A failed collection is not a baseline that passed, and not a violation."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            ReduceSnapshotTest().write_artifact(
+                snapshot,
+                "docker-ps.txt",
+                "docker_error_exit=125\nCannot connect to the Docker daemon.",
+                125,
+            )
+            ReduceSnapshotTest().write_artifact(
+                snapshot, "ss-listening.txt", "ss: command failed", 1
+            )
+            (snapshot / "authorized-keys.txt").unlink()
+
+            policy = load_policy(POLICY_FIXTURE_DIR / "violating-rfc3339.yml")
+            summary = reduce_snapshot(snapshot, policy=policy)
+            baseline = summary["policy_baseline"]
+            sections = {item["section"]: item for item in baseline["sections"]}
+
+            for name in (
+                "containers.expected",
+                "ssh.authorized_key_fingerprints",
+                "listening.expected_services",
+            ):
+                with self.subTest(section=name):
+                    self.assertEqual(sections[name]["status"], "cannot_determine")
+                    self.assertEqual(sections[name]["violation_count"], 0)
+                    self.assertIn(name, baseline["cannot_determine_sections"])
+                    self.assertTrue(sections[name]["note"])
+
+            titles = " ".join(finding["title"] for finding in summary["findings"])
+            self.assertIn("could not be evaluated", titles)
+            # The keys and containers the violating policy would have flagged are
+            # not reported as absent problems either.
+            self.assertNotIn("sanitizedfingerprinttwo", titles)
+            self.assertNotIn("postgres:16", titles)
+            self.assertNotIn("avahi-daemon", titles)
+
+    def test_a_truncated_listing_makes_a_clean_section_a_lower_bound(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            rows = "\n".join(
+                f"c{index:03d}\texpected/image:{index}\tUp 3 days\t\t2026-04-01 00:00:00 +0000 UTC"
+                for index in range(1, 201)
+            )
+            ReduceSnapshotTest().write_artifact(
+                snapshot, "docker-ps.txt", "total_containers=205\n# containers\n" + rows, 0
+            )
+            policy = load_policy(
+                self.write_policy(
+                    Path(tmpdir), "containers:\n  expected:\n    - image: expected/image:*\n"
+                )
+            )
+
+            summary = reduce_snapshot(snapshot, policy=policy)
+            baseline = summary["policy_baseline"]
+            section = baseline["sections"][0]
+
+            self.assertEqual(section["status"], "evaluated")
+            self.assertEqual(section["violation_count"], 0)
+            self.assertTrue(section["evidence_is_lower_bound"])
+            self.assertIn("truncated", section["note"])
+            self.assertEqual(baseline["lower_bound_sections"], ["containers.expected"])
+            self.assertIn("listed portion alone", baseline["statement"])
+
+    def test_a_misspelled_baseline_key_is_warned_about(self) -> None:
+        """A key that silently evaluated to no baseline would look like a clean host."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            policy = load_policy(
+                self.write_policy(
+                    Path(tmpdir),
+                    "ssh:\n"
+                    "  known_source_adresses:\n"
+                    "    - 198.51.100.7\n"
+                    "listenning:\n"
+                    "  expected_services: []\n"
+                    "severity:\n"
+                    "  unknown_listening_service: high\n",
+                )
+            )
+            summary = reduce_snapshot(RFC3339_FIXTURE_DIR, policy=policy)
+            baseline = summary["policy_baseline"]
+
+            self.assertEqual(baseline["sections"], [])
+            warnings = " ".join(baseline["warnings"])
+            self.assertIn("ssh.known_source_adresses", warnings)
+            self.assertIn("listenning", warnings)
+            self.assertIn("severity.unknown_listening_service", warnings)
+            titles = " ".join(finding["title"] for finding in summary["findings"])
+            self.assertIn("does not evaluate", titles)
+
+    def test_declared_settings_are_not_reported_as_enforced(self) -> None:
+        policy = load_policy(REPO_ROOT / "policies" / "example-policy.yml")
+        baseline = reduce_snapshot(RFC3339_FIXTURE_DIR, policy=policy)["policy_baseline"]
+
+        self.assertEqual(baseline["warnings"], [])
+        self.assertEqual(baseline["sections"], [])
+        self.assertIn("ssh.permit_root_login", baseline["declared_but_not_evaluated"])
+
+    def test_a_policy_outside_the_accepted_subset_is_rejected(self) -> None:
+        cases = {
+            "tab indentation": "ssh:\n\tknown_source_addresses: []\n",
+            "a key without a value or block": "ssh:\n  known_source_addresses:\n- 1\n",
+            "a list where a mapping belongs": "listening:\n  expected_services:\n    - 22\n",
+            "a mapping where a list belongs": "ssh:\n  known_source_addresses:\n    a: b\n",
+            "an unknown severity level": "severity:\n  unknown_container: urgent\n",
+            "an unknown service field": (
+                "listening:\n  expected_services:\n    - protocol: tcp\n"
+            ),
+            "an empty file": "# nothing but a comment\n",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for description, body in cases.items():
+                with self.subTest(case=description):
+                    path = self.write_policy(Path(tmpdir), body, f"{hash(description)}.yml")
+                    with self.assertRaises(PolicyError):
+                        load_policy(path)
+
+    def test_a_scalar_that_looks_like_a_key_stays_a_scalar(self) -> None:
+        """An IPv6 address carries colons, and a value may carry a '#'."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            policy = load_policy(
+                self.write_policy(
+                    Path(tmpdir),
+                    "ssh:  # the section a comment follows\n"
+                    "  known_source_addresses:\n"
+                    "    - fe80::1\n"
+                    '    - "gate#1.example.invalid"\n'
+                    "  authorized_key_fingerprints: [SHA256:one, SHA256:two]\n",
+                )
+            )
+            self.assertEqual(
+                policy.sections["ssh.known_source_addresses"],
+                ["fe80::1", "gate#1.example.invalid"],
+            )
+            self.assertEqual(
+                policy.sections["ssh.authorized_key_fingerprints"],
+                ["SHA256:one", "SHA256:two"],
+            )
+
+    def test_the_summary_records_the_policy_name_not_its_local_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir) / "home-of-someone"
+            directory.mkdir()
+            path = self.write_policy(
+                directory, "ssh:\n  known_source_addresses: []\n", "vps.local.yml"
+            )
+            summary = reduce_snapshot(RFC3339_FIXTURE_DIR, policy=load_policy(path))
+
+            self.assertEqual(summary["policy_baseline"]["policy_file"], "vps.local.yml")
+            self.assertNotIn("home-of-someone", json.dumps(summary))
+
+    def test_cli_accepts_a_policy_and_rejects_a_broken_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_path = Path(tmpdir) / "summary.json"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "reduce-security-snapshot.py"),
+                    str(RFC3339_FIXTURE_DIR),
+                    "--policy",
+                    str(POLICY_FIXTURE_DIR / "matching-rfc3339.yml"),
+                    "--output",
+                    str(output_path),
+                ],
+                cwd=REPO_ROOT,
+                check=True,
+            )
+            payload = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertTrue(payload["policy_baseline"]["applied"])
+            self.assertEqual(payload["policy_baseline"]["violation_count"], 0)
+
+            broken = self.write_policy(Path(tmpdir), "ssh:\n\tknown_source_addresses: []\n")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "reduce-security-snapshot.py"),
+                    str(RFC3339_FIXTURE_DIR),
+                    "--policy",
+                    str(broken),
+                    "--output",
+                    str(Path(tmpdir) / "unused.json"),
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("tab", result.stderr)
+
+
+@unittest.skipIf(jsonschema is None, "jsonschema is not installed")
+class ReducedSummarySchemaTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    def validate(self, summary: dict) -> None:
+        jsonschema.validate(instance=json.loads(json.dumps(summary)), schema=self.schema)
+
+    def test_summaries_validate_with_and_without_a_policy(self) -> None:
+        self.validate(reduce_snapshot(RFC3339_FIXTURE_DIR))
+        for name in ("matching-rfc3339.yml", "violating-rfc3339.yml"):
+            with self.subTest(policy=name):
+                policy = load_policy(POLICY_FIXTURE_DIR / name)
+                self.validate(reduce_snapshot(RFC3339_FIXTURE_DIR, policy=policy))
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "collector needs bash")

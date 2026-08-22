@@ -1,0 +1,36 @@
+# A baseline that matches tests/fixtures/sanitized-snapshot-rfc3339 exactly.
+# Synthetic, like the snapshot it describes.
+
+ssh:
+  known_source_addresses:
+    - source-a.example.invalid
+  authorized_key_fingerprints:
+    - SHA256:sanitizedfingerprintone
+    - SHA256:sanitizedfingerprinttwo
+
+listening:
+  expected_services:
+    - proto: tcp
+      port: 22
+      process: sshd
+    - proto: udp
+      port: 5353
+      process: avahi-daemon
+    - proto: tcp
+      port: 5432
+      process: postgres
+
+containers:
+  expected:
+    - name: web
+      image: nginx:*
+    - name: db
+    - image: registry.example.invalid/batch:*
+
+accounts:
+  expected_interactive_users:
+    - root
+    - deployer
+    - retired
+  expected_sudo_users:
+    - agent

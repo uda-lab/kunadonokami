@@ -87,6 +87,14 @@
         },
         "failed_auth_count": { "type": "integer" },
         "invalid_user_count": { "type": "integer" },
+        "access_denied_count": {
+          "type": "integer",
+          "description": "Attempts rejected by an sshd access-control directive, whichever one matched."
+        },
+        "allowusers_denied_count": {
+          "type": "integer",
+          "description": "Subset of access_denied_count rejected specifically because the user is not listed in AllowUsers."
+        },
         "root_auth_attempt_count": { "type": "integer" },
         "preauth_disconnect_count": { "type": "integer" },
         "protocol_error_count": { "type": "integer" },

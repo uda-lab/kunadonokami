@@ -88,12 +88,50 @@ class ReduceSnapshotTest(unittest.TestCase):
         self.assertEqual(ssh_summary["accepted_logins"][0]["username"], "deployer")
         self.assertEqual(ssh_summary["failed_auth_count"], 1)
         self.assertEqual(ssh_summary["invalid_user_count"], 1)
-        self.assertEqual(ssh_summary["root_auth_attempt_count"], 2)
+        self.assertEqual(ssh_summary["access_denied_count"], 1)
+        self.assertEqual(ssh_summary["allowusers_denied_count"], 1)
+        # AllowUsers denial, preauth "invalid user root", and the PAM failure.
+        self.assertEqual(ssh_summary["root_auth_attempt_count"], 3)
         self.assertEqual(ssh_summary["preauth_disconnect_count"], 2)
         self.assertEqual(ssh_summary["protocol_error_count"], 1)
         self.assertEqual(
             ssh_summary["accepted_login_sources_overlapping_fail2ban_bans"]["count"], 1
         )
+
+    def test_ssh_sources_are_addresses_not_log_keywords(self) -> None:
+        """An "invalid user x <addr>" event must attribute to <addr>."""
+        ssh_summary = reduce_snapshot(RFC3339_FIXTURE_DIR)["ssh_summary"]
+        sources = {item["source"] for item in ssh_summary["top_source_addresses"]}
+
+        self.assertNotIn("invalid", sources)
+        self.assertNotIn("authenticating", sources)
+        self.assertNotIn("user", sources)
+        # Every distinct peer in the fixture is tallied, including events that
+        # carry an address but have no dedicated counter.
+        self.assertEqual(ssh_summary["unique_source_address_count"], 6)
+        self.assertIn("source-b.example.invalid", sources)
+        self.assertIn("source-c.example.invalid", sources)
+
+    def test_allowusers_counter_excludes_other_access_controls(self) -> None:
+        """DenyUsers and AllowGroups share the prefix but not the directive."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            journal = snapshot / "journal-ssh.txt"
+            journal.write_text(
+                journal.read_text(encoding="utf-8")
+                + "2026-05-18T00:00:08+00:00 sanitized-host sshd-session[1008]: "
+                "User blocked from source-g.example.invalid not allowed because "
+                "listed in DenyUsers\n"
+                "2026-05-18T00:00:09+00:00 sanitized-host sshd-session[1009]: "
+                "User outsider from source-h.example.invalid not allowed because "
+                "none of user's groups are listed in AllowGroups\n",
+                encoding="utf-8",
+            )
+
+            ssh_summary = reduce_snapshot(snapshot)["ssh_summary"]
+            self.assertEqual(ssh_summary["access_denied_count"], 3)
+            self.assertEqual(ssh_summary["allowusers_denied_count"], 1)
 
     def test_collection_health_does_not_invent_failures(self) -> None:
         """Healthy artifacts must not be reported as failed collections."""

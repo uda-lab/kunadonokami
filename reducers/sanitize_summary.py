@@ -177,12 +177,23 @@ class Pseudonyms:
 
     Numbering follows first sight in a fixed traversal order, so the same input
     document always produces the same output document.
+
+    A pseudonym must not be readable as one of the values it replaces. Two
+    inputs decide that. `reserved` is every string the document already holds,
+    so a host genuinely called `host-1` is not mapped to itself. `originals` is
+    the value set a first collection pass found, so a label is refused when the
+    substitution pattern would match inside it - a snapshot directory called
+    `snapshot` must not become `snapshot-1`, which the final check would then
+    read as the word surviving.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, reserved: str = "", originals: Iterable[str] = ()) -> None:
         self._assigned: dict[str, str] = {}
         self._family: dict[str, str] = {}
         self._counters: dict[str, int] = {}
+        self._reserved = reserved
+        self._used: set[str] = set()
+        self._forbidden = _substitution_pattern(originals)
 
     def register(self, value: object, prefix: str, family: str | None = None) -> str | None:
         """Give `value` a numbered pseudonym, or return the one it already has."""
@@ -192,8 +203,7 @@ class Pseudonyms:
         if text in self._assigned:
             return self._assigned[text]
         family = family or prefix
-        self._counters[family] = self._counters.get(family, 0) + 1
-        return self._store(text, f"{prefix}-{self._counters[family]}", family)
+        return self._store(text, self._free(self._numbered(prefix, family)), family)
 
     def assign(self, value: object, pseudonym: str, family: str) -> str | None:
         """Give `value` a pseudonym chosen by the caller rather than a number."""
@@ -202,11 +212,42 @@ class Pseudonyms:
             return None
         if text in self._assigned:
             return self._assigned[text]
-        return self._store(text, pseudonym, family)
+        return self._store(text, self._free(self._suffixed(pseudonym)), family)
+
+    def _numbered(self, prefix: str, family: str) -> Iterator[str]:
+        for _ in range(LABEL_ATTEMPTS):
+            self._counters[family] = self._counters.get(family, 0) + 1
+            yield f"{prefix}-{self._counters[family]}"
+
+    def _suffixed(self, pseudonym: str) -> Iterator[str]:
+        yield pseudonym
+        for index in range(2, LABEL_ATTEMPTS + 2):
+            yield f"{pseudonym}-{index}"
+
+    def _free(self, candidates: Iterator[str]) -> str:
+        for candidate in candidates:
+            if not self._taken(candidate):
+                return candidate
+        # The label's own wording is one of the values being replaced, so no
+        # number rescues it. Fall back to a name that borrows nothing.
+        index = 0
+        while True:
+            index += 1
+            candidate = f"redacted{index}"
+            if not self._taken(candidate):
+                return candidate
+
+    def _taken(self, candidate: str) -> bool:
+        # Two values sharing one pseudonym would read as one value, so a label
+        # already handed out is as unusable as one the document already holds.
+        if candidate in self._used or candidate in self._reserved:
+            return True
+        return self._forbidden is not None and self._forbidden.search(candidate) is not None
 
     def _store(self, text: str, pseudonym: str, family: str) -> str:
         self._assigned[text] = pseudonym
         self._family[text] = family
+        self._used.add(pseudonym)
         return pseudonym
 
     @property
@@ -220,22 +261,7 @@ class Pseudonyms:
         return [{"class": name, "count": counts[name]} for name in sorted(counts)]
 
     def substitution(self) -> re.Pattern[str] | None:
-        """One pattern over every registered value, longest first.
-
-        Longest first matters: a key comment contains the account name, and an
-        image reference contains its repository. The longer value has to win, or
-        the tail of it would survive.
-
-        A short value is matched as a whole token only. A container called `db`
-        must not rewrite `wtmpdb-last.txt`, and a value that short cannot be
-        recognised inside a longer word anyway. A value long enough to be
-        distinctive is matched wherever it appears, so that a hostname inside a
-        subdomain or a path still goes.
-        """
-        if not self._assigned:
-            return None
-        ordered = sorted(self._assigned, key=len, reverse=True)
-        return re.compile("|".join(_branch(value) for value in ordered))
+        return _substitution_pattern(self._assigned)
 
     def replace_in(self, value: Any) -> Any:
         pattern = self.substitution()
@@ -246,6 +272,28 @@ class Pseudonyms:
 
 # Below this length a value is only replaced where it stands as its own token.
 DISTINCTIVE_LENGTH = 6
+
+# How many numbered labels to try before falling back to a neutral one.
+LABEL_ATTEMPTS = 20
+
+
+def _substitution_pattern(values: Iterable[str]) -> re.Pattern[str] | None:
+    """One pattern over every value, longest first.
+
+    Longest first matters: a key comment contains the account name, and an
+    image reference contains its repository. The longer value has to win, or the
+    tail of it would survive.
+
+    A short value is matched as a whole token only. A container called `db` must
+    not rewrite `wtmpdb-last.txt`, and a value that short cannot be recognised
+    inside a longer word anyway. A value long enough to be distinctive is
+    matched wherever it appears, so that a hostname inside a subdomain or a path
+    still goes.
+    """
+    ordered = sorted(set(values), key=len, reverse=True)
+    if not ordered:
+        return None
+    return re.compile("|".join(_branch(value) for value in ordered))
 
 
 def _branch(value: str) -> str:
@@ -262,8 +310,17 @@ def _text(value: object) -> str | None:
 
 
 def _walk_strings(value: Any, rewrite) -> Any:
+    """Rewrite string values. Field names are structure, and are left alone.
+
+    A dict key here is always a fixed field name - `old_snapshot`, `old`, `new`,
+    a classification, an artifact filename - never an identifier. Rewriting keys
+    would rename a schema-required field the moment a host, a directory, or an
+    account happened to be called `snapshot` or `old`. Nothing in this
+    repository keys a map by an identifier; anything that starts to would have
+    to be handled here on purpose.
+    """
     if isinstance(value, dict):
-        return {rewrite(str(key)): _walk_strings(item, rewrite) for key, item in value.items()}
+        return {key: _walk_strings(item, rewrite) for key, item in value.items()}
     if isinstance(value, list):
         return [_walk_strings(item, rewrite) for item in value]
     if isinstance(value, str):
@@ -272,9 +329,9 @@ def _walk_strings(value: Any, rewrite) -> Any:
 
 
 def _each_string(value: Any) -> Iterable[str]:
+    """Every string value in a document. Field names are not values."""
     if isinstance(value, dict):
-        for key, item in value.items():
-            yield str(key)
+        for item in value.values():
             yield from _each_string(item)
     elif isinstance(value, list):
         for item in value:
@@ -608,9 +665,10 @@ def _rewrite_private_image_tags(document: Any) -> None:
 def _verify(document: Any, pseudonyms: Pseudonyms) -> None:
     """Fail rather than emit a document that still holds a value we replaced.
 
-    The check runs the substitution pattern over the finished document, so it
-    asks exactly what the substitution promised: no registered value is left
-    where the sanitiser would have replaced one.
+    The check runs the substitution pattern over the finished document's string
+    values, so it asks exactly what the substitution promised: no registered
+    value is left where the sanitiser would have replaced one. Field names are
+    out of scope for both, so a structural key is never read as a survivor.
 
     The message names counts only. A sanitiser that printed the value it failed
     to remove would leak it into whatever log caught the error.
@@ -618,7 +676,7 @@ def _verify(document: Any, pseudonyms: Pseudonyms) -> None:
     pattern = pseudonyms.substitution()
     if pattern is None:
         return
-    survivors = pattern.findall(json.dumps(document))
+    survivors = pattern.findall("\n".join(_each_string(document)))
     if survivors:
         raise SanitisationError(
             f"{len(survivors)} identifier(s) survived sanitisation; "
@@ -639,6 +697,16 @@ def _sanitisation_block(pseudonyms: Pseudonyms) -> dict[str, object]:
     }
 
 
+def _collect(document: dict, pseudonyms: Pseudonyms, is_diff: bool) -> Pseudonyms:
+    """Register every identifier the document holds, in a fixed order."""
+    if is_diff:
+        _collect_diff(document, pseudonyms)
+    else:
+        _collect_summary(document, pseudonyms)
+    _sweep_addresses(document, pseudonyms)
+    return pseudonyms
+
+
 def sanitize_document(document: dict) -> dict:
     """Return the agent-sanitised form of a reduced summary or a snapshot diff."""
     if document.get(PROFILE_FIELD) == AGENT_SANITISED:
@@ -646,13 +714,13 @@ def sanitize_document(document: dict) -> dict:
         # and lose the distinction between an internal and an external source.
         return copy.deepcopy(document)
 
-    pseudonyms = Pseudonyms()
     is_diff = is_diff_document(document)
-    if is_diff:
-        _collect_diff(document, pseudonyms)
-    else:
-        _collect_summary(document, pseudonyms)
-    _sweep_addresses(document, pseudonyms)
+    reserved = "\n".join(_each_string(document))
+    # Collect once to learn which values are in play, then again so that every
+    # label can be checked against the whole set rather than the part of it
+    # registered so far.
+    found = _collect(document, Pseudonyms(reserved), is_diff)
+    pseudonyms = _collect(document, Pseudonyms(reserved, found.originals), is_diff)
 
     sanitised = pseudonyms.replace_in(copy.deepcopy(document))
     _rewrite_private_image_tags(sanitised)

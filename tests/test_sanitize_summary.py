@@ -513,6 +513,94 @@ class VerificationTest(unittest.TestCase):
         self.assertIn("12:30:45", sanitised["ssh_summary"]["note"])
 
 
+class StructuralKeyTest(unittest.TestCase):
+    """Field names are structure. An identifier that reads like one must not
+    rename it, and must not be read back as a leak either."""
+
+    def summary_with_host(self, host: str) -> dict:
+        summary = private_summary()
+        summary["snapshot"]["host"] = host
+        return summary
+
+    def test_a_host_named_after_a_field_leaves_the_schema_intact(self) -> None:
+        for host in ("snapshot", "findings", "old", "new", "summary"):
+            with self.subTest(host=host):
+                sanitised = sanitize_document(self.summary_with_host(host))
+
+                self.assertIn("snapshot", sanitised)
+                self.assertIn("findings", sanitised)
+                self.assertIn("collection_health", sanitised)
+                self.assertEqual(sanitised["snapshot"]["host"], "host-1")
+
+    def test_a_snapshot_directory_named_after_a_field_leaves_the_delta_intact(self) -> None:
+        delta = diff_snapshots(RFC3339_FIXTURE_DIR, LATER_FIXTURE_DIR)
+        for side, name in (("old_snapshot", "snapshot"), ("new_snapshot", "old")):
+            delta["diff"][side]["directory"] = name
+
+        sanitised = sanitize_document(delta)
+
+        self.assertIn("old_snapshot", sanitised["diff"])
+        self.assertIn("new_snapshot", sanitised["diff"])
+        directories = [
+            sanitised["diff"][side]["directory"] for side in ("old_snapshot", "new_snapshot")
+        ]
+        self.assertNotIn("snapshot", directories)
+        self.assertNotIn("old", directories)
+        self.assertEqual(len(set(directories)), 2)
+        for entry in sanitised["categories"]["ssh"]["changed"]:
+            self.assertIn("old", entry)
+            self.assertIn("new", entry)
+
+    @unittest.skipIf(jsonschema is None, "jsonschema is not installed")
+    def test_such_a_delta_still_validates(self) -> None:
+        delta = diff_snapshots(RFC3339_FIXTURE_DIR, LATER_FIXTURE_DIR)
+        delta["diff"]["old_snapshot"]["directory"] = "old"
+        schema = json.loads(DIFF_SCHEMA_PATH.read_text(encoding="utf-8"))
+
+        jsonschema.validate(instance=sanitize_document(delta), schema=schema)
+
+
+class PseudonymCollisionTest(unittest.TestCase):
+    """A real identifier that looks like a generated label is still an
+    identifier, and mapping it to itself would hide it."""
+
+    def test_a_host_called_host_1_is_not_mapped_to_itself(self) -> None:
+        summary = private_summary()
+        summary["snapshot"]["host"] = "host-1"
+
+        sanitised = sanitize_document(summary)
+
+        self.assertNotEqual(sanitised["snapshot"]["host"], "host-1")
+        self.assertTrue(sanitised["snapshot"]["host"].startswith("host-"))
+
+    def test_an_account_called_user_1_is_not_mapped_to_itself(self) -> None:
+        summary = private_summary()
+        summary["ssh_summary"]["accepted_logins"][0]["username"] = "user-1"
+        summary["sshd_effective_config"]["effective_values"]["AllowUsers"] = ["user-1"]
+
+        sanitised = sanitize_document(summary)
+        account = sanitised["ssh_summary"]["accepted_logins"][0]["username"]
+
+        self.assertNotEqual(account, "user-1")
+        self.assertEqual(sanitised["sshd_effective_config"]["effective_values"], {
+            **sanitised["sshd_effective_config"]["effective_values"],
+            "AllowUsers": [account],
+        })
+
+    def test_a_document_full_of_label_shaped_names_is_still_processed(self) -> None:
+        summary = private_summary()
+        summary["snapshot"]["host"] = "host-1"
+        summary["containers"]["containers"][0]["name"] = "container-1"
+        summary["containers"]["containers"][1]["name"] = "container-2"
+
+        sanitised = sanitize_document(summary)
+        names = [item["name"] for item in sanitised["containers"]["containers"]]
+
+        self.assertNotIn("container-1", names)
+        self.assertNotIn("container-2", names)
+        self.assertEqual(len(set(names)), 2)
+
+
 class SanitisedFixtureSummaryTest(unittest.TestCase):
     """The same rules over the reducer's real output for a repository fixture."""
 

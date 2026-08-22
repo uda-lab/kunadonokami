@@ -11,6 +11,10 @@
         "host": { "type": "string" },
         "date_utc": { "type": "string" },
         "time_range": { "type": "string" },
+        "journal_since": {
+          "type": "string",
+          "description": "The --since spec the collector used for journal artifacts."
+        },
         "snapshot_version": { "type": "string" }
       }
     },
@@ -35,6 +39,7 @@
                   "missing_optional_tool",
                   "unexpected_failure",
                   "empty_expected",
+                  "absent_optional",
                   "unusable_artifact"
                 ]
               },
@@ -202,6 +207,113 @@
         "root_equivalent_groups": {
           "type": "array",
           "items": { "type": "string" }
+        }
+      }
+    },
+    "containers": {
+      "type": "object",
+      "properties": {
+        "collected": { "type": "boolean" },
+        "docker_cli_present": { "type": ["boolean", "null"] },
+        "unavailable_reason": { "type": ["string", "null"] },
+        "container_count": { "type": "integer" },
+        "running_container_count": { "type": "integer" },
+        "containers": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "publicly_published_ports": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "image_count": { "type": "integer" },
+        "images": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      }
+    },
+    "patch_state": {
+      "type": "object",
+      "properties": {
+        "uptime_collected": { "type": "boolean" },
+        "boot_time": { "type": ["string", "null"] },
+        "uptime_text": { "type": ["string", "null"] },
+        "reboot_state_collected": { "type": "boolean" },
+        "reboot_required": { "type": ["boolean", "null"] },
+        "reboot_required_packages": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "apt_collected": { "type": "boolean" },
+        "pending_upgrade_count": { "type": ["integer", "null"] },
+        "pending_security_upgrade_count": { "type": ["integer", "null"] },
+        "pending_upgrades": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "unattended_upgrades_enabled": { "type": ["string", "null"] },
+        "unattended_upgrades_active": { "type": ["string", "null"] },
+        "unavailable_reason": { "type": ["string", "null"] }
+      }
+    },
+    "authorized_keys": {
+      "type": "object",
+      "description": "Fingerprints of accepted SSH keys. Key material is never collected.",
+      "properties": {
+        "collected": { "type": "boolean" },
+        "unavailable_reason": { "type": ["string", "null"] },
+        "path": { "type": ["string", "null"] },
+        "file_present": { "type": ["boolean", "null"] },
+        "mode": { "type": ["string", "null"] },
+        "owner": { "type": ["string", "null"] },
+        "size": { "type": ["string", "null"] },
+        "mtime": { "type": ["string", "null"] },
+        "key_count": { "type": "integer" },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "bits": { "type": "integer" },
+              "fingerprint": { "type": "string" },
+              "comment": { "type": "string" },
+              "type": { "type": "string" }
+            },
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    "systemd_etc_units": {
+      "type": "object",
+      "properties": {
+        "collected": { "type": "boolean" },
+        "entry_count": { "type": "integer" },
+        "regular_file_count": { "type": "integer" },
+        "symlink_count": { "type": "integer" },
+        "records_symlinks": {
+          "type": "boolean",
+          "description": "False for older listings that excluded symlinks and so cannot speak for them."
+        },
+        "enabled_unit_symlinks": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      }
+    },
+    "journal_coverage": {
+      "type": "object",
+      "properties": {
+        "collected": { "type": "boolean" },
+        "unavailable_reason": { "type": ["string", "null"] },
+        "requested_since": { "type": "string" },
+        "earliest_retained": { "type": ["string", "null"] },
+        "disk_usage": { "type": ["string", "null"] },
+        "boot_count": { "type": ["integer", "null"] },
+        "statement": {
+          "type": "string",
+          "description": "What interval the snapshot's journal artifacts can and cannot speak to."
         }
       }
     },

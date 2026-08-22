@@ -2,7 +2,8 @@
   "snapshot": {
     "host": "example-vps",
     "date_utc": "2026-05-18T00:00:00Z",
-    "time_range": "last 7 days",
+    "time_range": "since 7 days ago",
+    "journal_since": "7 days ago",
     "snapshot_version": "1"
   },
   "collection_health": {

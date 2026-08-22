@@ -15,6 +15,49 @@ This stage may use `sudo`.
 The output is a snapshot directory and a `.tar.gz` archive. A full repository
 checkout on the VPS is optional, not the default assumption.
 
+### Journal window
+
+Journal artifacts cover the last seven days by default. When the period under
+review is longer — an absence of several weeks — pass the window explicitly:
+
+```bash
+scripts/run-vps-collection.sh --since "30 days ago" vps
+```
+
+The effective spec is recorded as `journal_since` in `meta.txt`, and the reducer
+reports it as the snapshot's time range. A journal query cannot reach past what
+journald retains, which is why the snapshot records the retained range as well.
+
+### What the artifacts are for
+
+Beyond the SSH, firewall, and service artifacts:
+
+* `journal-coverage.txt` — earliest retained journal entry, journal disk usage,
+  and boot list. Without it, `-- No entries --` for an older window cannot be
+  told apart from "journald no longer holds that period", and those two
+  readings support opposite conclusions about an absence window.
+* `docker-ps.txt`, `docker-images.txt` — which containers exist, which images
+  they run, and which ports they publish. On a host whose operator account is in
+  the `docker` group, that group is root-equivalent, so container surface is
+  part of the host's attack surface.
+* `uptime.txt`, `reboot-required.txt`, `apt-upgradable.txt` — boot time, whether
+  a reboot is pending, pending upgrades with their suites, and the
+  `unattended-upgrades` unit state. "Not rebooted in months with pending
+  security updates" answers "what changed while I was away" as directly as the
+  SSH log does.
+* `authorized-keys.txt` — `ssh-keygen -lf` output for the collector user's
+  `~/.ssh/authorized_keys` (bits, SHA256 fingerprint, comment, key type) plus
+  the file's mode, owner, and mtime. Fingerprints, not key material: that is the
+  form a reviewer can compare against known keys, and an mtime untouched for
+  months is strong evidence that no key was added during an absence window.
+* `systemd-etc-ls.txt` — units under `/etc/systemd/system`, including the
+  symlinks that enable them, with their targets. A listing restricted to regular
+  files hides exactly the persistence mechanism a reviewer looks for.
+
+Every one of these is optional. An absent tool is recorded as exit 127 with a
+`__KUNADONOKAMI_MISSING_TOOL__` marker and reduces to `missing_optional_tool`;
+an artifact a snapshot's collector never wrote reduces to `absent_optional`.
+
 ## Stage 2: Transfer
 
 Copy the archive to a local machine or isolated analysis environment.
@@ -42,6 +85,10 @@ Examples:
 * summarise fail2ban state,
 * summarise listening services,
 * flag weak SSH configuration,
+* inventory containers, images, and published ports,
+* report patch and reboot state,
+* list accepted SSH key fingerprints with the file's mode and mtime,
+* state what interval the journal artifacts can speak to,
 * classify collection health and expected optional-tool absence.
 
 ## Stage 4: AI-assisted review

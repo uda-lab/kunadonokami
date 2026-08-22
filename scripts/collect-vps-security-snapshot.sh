@@ -164,7 +164,7 @@ write_sudo_cmd ss-listening.txt ss -tulpn
 
 # Firewall state, if tools exist.
 write_sudo_cmd nft-list-ruleset.txt nft list ruleset
-write_sudo_cmd ufw-status.txt ufw status verbose
+write_sudo_shell_cmd ufw-status.txt ufw 'ufw status verbose'
 write_sudo_cmd iptables-save.txt iptables-save
 
 # Systemd anomalies.
@@ -191,8 +191,8 @@ done
 record_status "sshd_config_d.txt" "$_rc"
 
 # Basic login history.
-write_sudo_shell_cmd last.txt last 'last -a | head -200'
-write_sudo_shell_cmd lastb.txt lastb 'lastb -a | head -200'
+write_sudo_shell_cmd last.txt last 'last -a -n 200'
+write_sudo_shell_cmd lastb.txt lastb 'lastb -a -n 200'
 write_sudo_shell_cmd wtmpdb-last.txt wtmpdb 'wtmpdb last -R -n 200 --time-format iso'
 write_sudo_shell_cmd lslogins-failed.txt lslogins 'lslogins --failed'
 

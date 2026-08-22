@@ -1,4 +1,4 @@
 # command: sudo bash -o pipefail -lc last -a | head -200
 # date_utc: 2026-05-20T00:00:00Z
 
-__KUNADONOKAMI_MISSING_TOOL__: last
+deployer pts/0        2026-05-18T00:00:01+0000 - still logged in     source-a.example.invalid

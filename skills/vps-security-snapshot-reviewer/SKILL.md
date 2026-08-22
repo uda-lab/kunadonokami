@@ -144,6 +144,9 @@ Prioritised, minimal, non-destructive.
 - Failed systemd units may indicate misconfiguration or failed persistence attempts; distinguish these carefully.
 - Recommendations must be reversible and manually approved.
 - An empty result is only evidence of absence inside the interval the snapshot
-  can speak to. Outside the journal's retained range, and for artifacts
-  classified `missing_optional_tool` or `absent_optional`, say "cannot determine
-  from this snapshot" instead.
+  can speak to. Outside the journal's retained range, for artifacts classified
+  `missing_optional_tool`, `absent_optional`, or `unexpected_failure`, and for
+  any section carrying an `unavailable_reason`, say "cannot determine from this
+  snapshot" instead.
+- Counts drawn from a bounded listing are lower bounds. Where a section reports
+  `*_truncated` or a count flagged as not a total, say "at least N".

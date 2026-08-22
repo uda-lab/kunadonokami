@@ -56,7 +56,17 @@ Beyond the SSH, firewall, and service artifacts:
 
 Every one of these is optional. An absent tool is recorded as exit 127 with a
 `__KUNADONOKAMI_MISSING_TOOL__` marker and reduces to `missing_optional_tool`;
-an artifact a snapshot's collector never wrote reduces to `absent_optional`.
+an artifact a snapshot's collector never wrote reduces to `absent_optional`. A
+tool that runs but fails — an unreachable docker daemon — exits nonzero, and the
+reducer reports that section as unavailable with a reason rather than as an
+empty result. A failed collection is never evidence of absence.
+
+The container and upgrade listings are bounded at 200 lines. Because apt sorts
+by package name, security updates can sit entirely past that boundary, so the
+collector counts the whole output before bounding it and records
+`total_upgradable`, `total_security_upgradable`, `total_containers`, and
+`total_images` alongside the listing. Those totals are what the reduced summary
+reports; the listings themselves are marked truncated.
 
 ## Stage 2: Transfer
 

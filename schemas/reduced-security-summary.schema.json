@@ -216,8 +216,20 @@
         "collected": { "type": "boolean" },
         "docker_cli_present": { "type": ["boolean", "null"] },
         "unavailable_reason": { "type": ["string", "null"] },
-        "container_count": { "type": "integer" },
-        "running_container_count": { "type": "integer" },
+        "container_count": {
+          "type": ["integer", "null"],
+          "description": "The host's container count, null when the inventory could not be collected."
+        },
+        "container_count_is_total": {
+          "type": "boolean",
+          "description": "False when the count comes from a bounded listing and is only a lower bound."
+        },
+        "listed_container_count": { "type": "integer" },
+        "containers_truncated": { "type": "boolean" },
+        "running_container_count": {
+          "type": "integer",
+          "description": "Counted over the listed containers, so a lower bound once truncated."
+        },
         "containers": {
           "type": "array",
           "items": { "type": "object" }
@@ -226,7 +238,12 @@
           "type": "array",
           "items": { "type": "string" }
         },
-        "image_count": { "type": "integer" },
+        "images_collected": { "type": "boolean" },
+        "images_unavailable_reason": { "type": ["string", "null"] },
+        "image_count": { "type": ["integer", "null"] },
+        "image_count_is_total": { "type": "boolean" },
+        "listed_image_count": { "type": "integer" },
+        "images_truncated": { "type": "boolean" },
         "images": {
           "type": "array",
           "items": { "type": "object" }
@@ -248,6 +265,12 @@
         "apt_collected": { "type": "boolean" },
         "pending_upgrade_count": { "type": ["integer", "null"] },
         "pending_security_upgrade_count": { "type": ["integer", "null"] },
+        "pending_upgrade_counts_are_totals": {
+          "type": "boolean",
+          "description": "False when the counts come from a bounded listing and are only lower bounds."
+        },
+        "listed_upgrade_count": { "type": "integer" },
+        "pending_upgrades_truncated": { "type": "boolean" },
         "pending_upgrades": {
           "type": "array",
           "items": { "type": "object" }
@@ -289,9 +312,10 @@
       "type": "object",
       "properties": {
         "collected": { "type": "boolean" },
-        "entry_count": { "type": "integer" },
-        "regular_file_count": { "type": "integer" },
-        "symlink_count": { "type": "integer" },
+        "unavailable_reason": { "type": ["string", "null"] },
+        "entry_count": { "type": ["integer", "null"] },
+        "regular_file_count": { "type": ["integer", "null"] },
+        "symlink_count": { "type": ["integer", "null"] },
         "records_symlinks": {
           "type": "boolean",
           "description": "False for older listings that excluded symlinks and so cannot speak for them."

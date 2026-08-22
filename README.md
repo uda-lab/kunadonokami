@@ -85,6 +85,16 @@ To build a reduced summary for an extracted snapshot:
 scripts/reduce-security-snapshot.py security-snapshot-example
 ```
 
+To compare a snapshot against an earlier one and see what changed in between:
+
+```bash
+scripts/diff-security-snapshots.py old-snapshot new-snapshot
+```
+
+The delta names the interval it covers, and reports what it could not compare
+as unknown rather than as unchanged. It quotes the same host detail as the
+snapshots, so keep it as private as they are.
+
 ## Status
 
 Initial scaffold. The current implementation is intentionally minimal.

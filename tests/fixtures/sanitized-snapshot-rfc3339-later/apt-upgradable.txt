@@ -1,0 +1,11 @@
+# command: bash -o pipefail -lc out="$(apt list --upgradable 2>/dev/null)"; rc=$?; if [ "$rc" -ne 0 ]; then echo "apt_error_exit=$rc"; exit "$rc"; fi; upgradable="$(printf "%s\n" "$out" | grep "upgradable from" || true)"; echo "unattended_upgrades_enabled=$(systemctl is-enabled unattended-upgrades 2>/dev/null || echo unknown)"; echo "unattended_upgrades_active=$(systemctl is-active unattended-upgrades 2>/dev/null || echo unknown)"; echo "total_upgradable=$(printf "%s" "$upgradable" | grep -c . || true)"; echo "total_security_upgradable=$(printf "%s" "$upgradable" | grep -c -- "-security" || true)"; echo "# upgradable"; printf "%s\n" "$upgradable" | head -n 200
+# date_utc: 2026-06-03T00:00:00Z
+
+unattended_upgrades_enabled=enabled
+unattended_upgrades_active=active
+total_upgradable=3
+total_security_upgradable=2
+# upgradable
+libssl3/stable-security 3.0.0-sanitized amd64 [upgradable from: 3.0.0-sanitized-1]
+curl/stable-security 8.0.0-sanitized amd64 [upgradable from: 8.0.0-sanitized-1]
+tzdata/stable-updates 2026a-sanitized all [upgradable from: 2025b-sanitized]

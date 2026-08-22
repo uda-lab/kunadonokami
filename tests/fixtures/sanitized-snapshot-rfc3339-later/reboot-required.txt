@@ -1,0 +1,8 @@
+# command: sudo bash -o pipefail -lc if [ -e /var/run/reboot-required ]; then echo "reboot_required=yes"; cat /var/run/reboot-required 2>/dev/null; else echo "reboot_required=no"; fi; if [ -e /var/run/reboot-required.pkgs ]; then echo "# reboot_required_packages"; head -n 100 /var/run/reboot-required.pkgs; fi
+# date_utc: 2026-06-03T00:00:00Z
+
+reboot_required=yes
+*** System restart required ***
+# reboot_required_packages
+libc6
+linux-image-sanitized

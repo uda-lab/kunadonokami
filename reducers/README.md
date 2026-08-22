@@ -37,11 +37,17 @@ The main target artifact is:
 reduced-security-summary.json
 ```
 
-Current entrypoint:
+Current entrypoints:
 
 ```text
 scripts/reduce-security-snapshot.py <snapshot-dir>
+scripts/diff-security-snapshots.py <old-snapshot-dir> <new-snapshot-dir>
 ```
+
+The diff compares two snapshot directories rather than two reduced summaries:
+accounts and cron entries are collected but not reduced, so a summary-to-summary
+comparison would have to report them as unknown. Everything the reduced summary
+already derives is taken from it unchanged.
 
 Current reducer coverage:
 
@@ -55,7 +61,9 @@ Current reducer coverage:
 - patch and reboot state,
 - accepted SSH key fingerprints with file mode and mtime,
 - `/etc/systemd/system` entries including enabled-unit symlinks,
-- journal coverage, stating what interval the snapshot can speak to.
+- journal coverage, stating what interval the snapshot can speak to,
+- a delta between two snapshots, stating the interval it covers and reporting
+  what it could not compare as unknown rather than as unchanged.
 
 ## Future reducer candidates
 

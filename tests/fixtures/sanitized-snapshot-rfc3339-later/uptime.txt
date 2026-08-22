@@ -1,0 +1,5 @@
+# command: bash -o pipefail -lc echo "boot_time=$(uptime -s 2>/dev/null)"; uptime
+# date_utc: 2026-06-03T00:00:00Z
+
+boot_time=2026-02-01 00:00:00
+ 00:00:00 up 108 days,  1:02,  1 user,  load average: 0.00, 0.01, 0.05

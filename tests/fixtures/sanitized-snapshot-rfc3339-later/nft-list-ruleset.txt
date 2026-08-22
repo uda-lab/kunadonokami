@@ -1,0 +1,19 @@
+# command: sudo nft list ruleset
+# date_utc: 2026-06-03T00:00:00Z
+
+table inet filter {
+  chain f2b-sshd {
+    tcp dport 22 reject
+  }
+}
+table inet base {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    tcp dport 22 accept
+  }
+}
+table ip docker-bridges {
+  chain docker-forward {
+    type filter hook forward priority 0;
+  }
+}

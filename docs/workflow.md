@@ -101,6 +101,39 @@ Examples:
 * state what interval the journal artifacts can speak to,
 * classify collection health and expected optional-tool absence.
 
+### Comparing against a previous snapshot
+
+One snapshot describes a host; two describe what happened to it. Keeping the
+previous snapshot directory is what makes that comparison possible, so keep the
+old one when a new collection lands rather than replacing it:
+
+```bash
+scripts/diff-security-snapshots.py OLD_SNAPSHOT NEW_SNAPSHOT
+```
+
+The delta covers accounts, authorized keys and effective `sshd_config`,
+listening services, systemd and cron persistence, firewall posture, containers,
+and collection health. It states the interval between the two snapshots,
+because a change of unknown age reads as a recent one.
+
+It also states what it could not compare. An artifact one snapshot collected
+and the other did not is reported as unknown, never as unchanged: the other
+collector may simply never have looked. Counters that only grow with traffic —
+ban totals, event counts — are reported as rates instead of being subtracted,
+because the two snapshots count over their own windows, which need not be the
+same length or even overlap. The denominator is the interval a snapshot's
+journal actually covers, not the one `--since` asked for: journald may hold
+less, and `--include-raw-auth-log` copies a file whose span log rotation
+decides. Where that interval cannot be established the rate is left unknown
+rather than divided by a window the evidence does not support. An artifact that
+was collected before and is failing now is reported as a change in its own
+right, since it changes what the next review can see.
+
+Keeping a snapshot for comparison means keeping its sensitivity. An old
+snapshot is exactly as revealing as a new one, and the delta quotes both:
+accounts, key fingerprints, addresses, images. Retained snapshots and the delta
+JSON stay local and uncommitted, like the reduced summary.
+
 ## Stage 4: AI-assisted review
 
 The AI reviewer reads the snapshot and reduced artifacts.

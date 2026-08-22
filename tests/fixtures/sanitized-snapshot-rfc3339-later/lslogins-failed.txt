@@ -1,0 +1,4 @@
+# command: sudo bash -o pipefail -lc lslogins --failed
+# date_utc: 2026-06-03T00:00:00Z
+
+lslogins: cannot read /var/log/btmp: Permission denied

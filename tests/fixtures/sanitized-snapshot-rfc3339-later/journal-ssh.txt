@@ -1,0 +1,12 @@
+# command: sudo journalctl -u ssh --since 14 days ago --no-pager --output short-iso --utc
+# date_utc: 2026-06-03T00:00:00Z
+
+2026-06-01T00:00:01+00:00 sanitized-host sshd-session[3001]: Accepted publickey for deployer from source-a.example.invalid port 50100 ssh2: ED25519 SHA256:sanitized
+2026-06-01T00:00:01+00:00 sanitized-host sshd-session[3001]: pam_unix(sshd:session): session opened for user deployer(uid=1000) by deployer(uid=0)
+2026-06-01T00:00:02+00:00 sanitized-host sshd-session[3002]: User root from source-b.example.invalid not allowed because not listed in AllowUsers
+2026-06-01T00:00:03+00:00 sanitized-host sshd-session[3003]: Invalid user admin from source-c.example.invalid port 50300
+2026-06-01T00:00:04+00:00 sanitized-host sshd-session[3004]: Invalid user oracle from source-g.example.invalid port 50400
+2026-06-01T00:00:05+00:00 sanitized-host sshd-session[3005]: Failed password for invalid user oracle from source-g.example.invalid port 50400 ssh2
+2026-06-01T00:00:06+00:00 sanitized-host sshd-session[3006]: pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=source-e.example.invalid user=root
+2026-06-01T00:00:07+00:00 sanitized-host sshd-session[3007]: Failed password for deployer from source-h.example.invalid port 50500 ssh2
+2026-06-01T00:00:08+00:00 sanitized-host sshd-session[3008]: Disconnected from invalid user admin source-c.example.invalid port 50300 [preauth]

@@ -13,6 +13,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -426,6 +427,9 @@ class SanitisedSummaryTest(unittest.TestCase):
     def test_the_run_is_deterministic(self) -> None:
         self.assertEqual(sanitize_document(private_summary()), self.sanitised)
 
+    def test_sanitising_twice_changes_nothing(self) -> None:
+        self.assertEqual(sanitize_document(self.sanitised), self.sanitised)
+
 
 class SanitisationClaimTest(unittest.TestCase):
     """The output must not overstate what pseudonymisation bought."""
@@ -647,6 +651,22 @@ class CliTest(unittest.TestCase):
             summary = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(summary[PROFILE_FIELD], AGENT_SANITISED)
             self.assertNotIn("sanitized-host", output.read_text(encoding="utf-8"))
+
+    def test_the_two_profiles_do_not_overwrite_each_other(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "snapshot"
+            shutil.copytree(RFC3339_FIXTURE_DIR, snapshot)
+            for profile in ("private", "agent"):
+                result = self.run_script(
+                    "reduce-security-snapshot.py", str(snapshot), "--profile", profile
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            private = json.loads((snapshot / "reduced-security-summary.json").read_text())
+            agent = json.loads((snapshot / "agent-security-summary.json").read_text())
+
+            self.assertEqual(private[PROFILE_FIELD], PRIVATE_REDUCED)
+            self.assertEqual(agent[PROFILE_FIELD], AGENT_SANITISED)
 
     def test_the_standalone_sanitiser_matches_the_in_process_one(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

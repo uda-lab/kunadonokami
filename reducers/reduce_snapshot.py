@@ -1733,7 +1733,10 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        help="Write JSON to this file. Defaults to <snapshot_dir>/reduced-security-summary.json",
+        help=(
+            "Write JSON to this file. Defaults to <snapshot_dir>/reduced-security-summary.json, "
+            "or <snapshot_dir>/agent-security-summary.json under --profile agent"
+        ),
     )
     parser.add_argument(
         "--policy",
@@ -1765,10 +1768,14 @@ def main(argv: Iterable[str] | None = None) -> int:
             return 2
 
     snapshot_dir = args.snapshot_dir.resolve()
-    output_path = args.output or (snapshot_dir / "reduced-security-summary.json")
     summary = reduce_snapshot(snapshot_dir, policy=policy)
+    # The two profiles get their own filenames. One overwriting the other in
+    # place would leave the owner unable to tell which document they are holding.
+    default_name = "reduced-security-summary.json"
     if args.profile == "agent":
         summary = sanitize_document(summary)
+        default_name = "agent-security-summary.json"
+    output_path = args.output or (snapshot_dir / default_name)
     write_json(output_path, summary)
     return 0
 

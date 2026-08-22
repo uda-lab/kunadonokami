@@ -641,6 +641,11 @@ def _sanitisation_block(pseudonyms: Pseudonyms) -> dict[str, object]:
 
 def sanitize_document(document: dict) -> dict:
     """Return the agent-sanitised form of a reduced summary or a snapshot diff."""
+    if document.get(PROFILE_FIELD) == AGENT_SANITISED:
+        # Sanitising twice would renumber pseudonyms that are already pseudonyms
+        # and lose the distinction between an internal and an external source.
+        return copy.deepcopy(document)
+
     pseudonyms = Pseudonyms()
     is_diff = is_diff_document(document)
     if is_diff:

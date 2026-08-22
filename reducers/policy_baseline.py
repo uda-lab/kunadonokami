@@ -446,13 +446,29 @@ class Evidence:
 # ---------------------------------------------------------------------------
 
 
-def _finding(severity: str, title: str, evidence: str, recommendation: str) -> dict[str, str]:
-    return {
+def _finding(
+    severity: str,
+    title: str,
+    evidence: str,
+    recommendation: str,
+    subjects: list[dict[str, str]] | None = None,
+) -> dict[str, object]:
+    """A baseline finding, naming the concrete items its prose quotes.
+
+    A baseline finding is the one place in the summary that quotes an address, a
+    fingerprint, or an account inside free text. Recording those subjects as data
+    is what lets the sanitiser pseudonymise them instead of guessing at prose.
+    """
+    finding: dict[str, object] = {
         "severity": severity,
         "title": title,
         "evidence": evidence,
         "recommendation": recommendation,
+        "origin": "policy_baseline",
     }
+    if subjects:
+        finding["subjects"] = subjects
+    return finding
 
 
 def _source_matches(source: str, expected: list[str]) -> bool:
@@ -546,6 +562,8 @@ def _ssh_source_findings(policy: Policy, expected: list[str], logins: list[dict]
                 f"{SECTION_SSH_SOURCES}.",
                 "Confirm the session was yours. Add the address or its network to the "
                 "baseline if it is expected, and treat it as unexplained access if it is not.",
+                subjects=[{"kind": "ssh_source", "value": source}]
+                + [{"kind": "local_account", "value": user} for user in users if user],
             )
         )
     return findings
@@ -568,6 +586,8 @@ def _authorized_key_findings(policy: Policy, expected: list[str], keys: list[dic
                 f"and is not in {SECTION_KEY_FINGERPRINTS}.",
                 "Verify the key against the machine that holds it. Remove it from "
                 "authorized_keys if it is not yours, or add its fingerprint to the baseline.",
+                subjects=[{"kind": "authorized_key", "value": fingerprint}]
+                + ([{"kind": "authorized_key_comment", "value": comment}] if comment else []),
             )
         )
     return findings
@@ -598,6 +618,7 @@ def _listening_findings(
                 f"no entry in {SECTION_LISTENING}.",
                 "Identify the service. Add it to the baseline if you put it there, and "
                 "close it otherwise.",
+                subjects=[{"kind": "listening_service", "value": str(local)}],
             )
         )
     return findings
@@ -621,6 +642,10 @@ def _container_findings(
                 f"matches no entry in {SECTION_CONTAINERS}.",
                 "Confirm you started this container. Add it to the baseline if you did, "
                 "and inspect it if you did not.",
+                subjects=[
+                    {"kind": "container", "value": str(name)},
+                    {"kind": "image", "value": str(image)},
+                ],
             )
         )
     return findings
@@ -642,6 +667,7 @@ def _interactive_user_findings(
                 f"{name} (uid {account.get('uid')}) has login shell "
                 f"{account.get('shell')} and is not in {SECTION_INTERACTIVE_USERS}.",
                 "Confirm the account is yours. Remove it or disable its shell if it is not.",
+                subjects=[{"kind": "local_account", "value": name}],
             )
         )
     return findings
@@ -663,6 +689,8 @@ def _sudo_user_findings(policy: Policy, expected: list[str], accounts: list[dict
                 f"{name} belongs to {groups}, which is root-equivalent, and is not in "
                 f"{SECTION_SUDO_USERS}.",
                 "Confirm the account needs that membership, or remove it from the group.",
+                subjects=[{"kind": "local_account", "value": name}]
+                + [{"kind": "group", "value": group} for group in account.get("groups", [])],
             )
         )
     return findings

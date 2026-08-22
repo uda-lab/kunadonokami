@@ -452,8 +452,26 @@
           },
           "title": { "type": "string" },
           "evidence": { "type": "string" },
-          "recommendation": { "type": "string" }
-        }
+          "recommendation": { "type": "string" },
+          "origin": {
+            "type": "string",
+            "description": "'policy_baseline' for a finding derived from the owner's baseline. Those are the findings whose prose quotes concrete addresses, fingerprints, images, and accounts."
+          },
+          "subjects": {
+            "type": "array",
+            "description": "The concrete items the finding's prose names, recorded as data so a sanitiser can pseudonymise them rather than parse prose.",
+            "items": {
+              "type": "object",
+              "required": ["kind", "value"],
+              "properties": {
+                "kind": { "type": "string" },
+                "value": { "type": "string" }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": true
       }
     }
   },

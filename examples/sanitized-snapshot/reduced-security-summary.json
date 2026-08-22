@@ -1,4 +1,5 @@
 {
+  "artifact_profile": "repo-safe-example",
   "snapshot": {
     "host": "example-vps",
     "date_utc": "2026-05-18T00:00:00Z",

@@ -2,9 +2,47 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/kunadonokami/reduced-security-summary.schema.json",
   "title": "Reduced Security Summary",
+  "description": "A reduced summary is not public-safe by default. The reducer stamps every summary it writes as 'private-reduced': that profile quotes concrete hostnames, accounts, source addresses, key fingerprints, container images, and baseline findings, and must be treated as sensitive as the snapshot it came from. Only the 'agent-sanitised' and 'repo-safe-example' profiles are meant to leave the owner's control, and sanitisation is best-effort. See docs/artifact-profiles.md.",
+  "required": ["artifact_profile", "snapshot", "collection_health", "ssh_summary", "findings"],
   "type": "object",
-  "required": ["snapshot", "collection_health", "ssh_summary", "findings"],
   "properties": {
+    "artifact_profile": {
+      "type": "string",
+      "enum": ["private-reduced", "agent-sanitised", "repo-safe-example"],
+      "description": "Who may read this document. 'private-reduced' is the reducer's own output and is sensitive; 'agent-sanitised' has had local identifiers pseudonymised for a session the owner does not control; 'repo-safe-example' is synthetic material kept in the repository."
+    },
+    "sanitisation": {
+      "type": "object",
+      "description": "Present on an agent-sanitised document. Records how the pseudonymisation was done and states plainly that it is best-effort.",
+      "required": ["method", "guarantee", "disclaimer", "pseudonym_map_emitted"],
+      "properties": {
+        "method": { "type": "string" },
+        "guarantee": { "type": "string", "enum": ["best-effort"] },
+        "disclaimer": { "type": "string" },
+        "pseudonym_map_emitted": {
+          "type": "boolean",
+          "description": "Always false. Emitting the mapping would undo the pseudonymisation."
+        },
+        "consistency": { "type": "string" },
+        "pseudonymised_classes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["class", "count"],
+            "properties": {
+              "class": { "type": "string" },
+              "count": { "type": "integer" }
+            }
+          }
+        },
+        "retained_by_design": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "reference": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
     "snapshot": {
       "type": "object",
       "properties": {

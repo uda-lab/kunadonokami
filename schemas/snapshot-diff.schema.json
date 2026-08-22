@@ -2,10 +2,44 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/kunadonokami/snapshot-diff.schema.json",
   "title": "Snapshot Diff",
-  "description": "What changed between two snapshots of the same host. Carries the same host detail as the reduced security summary and is equally sensitive.",
+  "description": "What changed between two snapshots of the same host. Carries the same host detail as the reduced security summary and is equally sensitive. The differ stamps its own output 'private-reduced'; that profile is not public-safe. See docs/artifact-profiles.md.",
   "type": "object",
-  "required": ["diff", "summary", "categories", "activity_rates"],
+  "required": ["artifact_profile", "diff", "summary", "categories", "activity_rates"],
   "properties": {
+    "artifact_profile": {
+      "type": "string",
+      "enum": ["private-reduced", "agent-sanitised", "repo-safe-example"],
+      "description": "Who may read this document. 'private-reduced' is the differ's own output and is sensitive; 'agent-sanitised' has had local identifiers pseudonymised for a session the owner does not control; 'repo-safe-example' is synthetic material kept in the repository."
+    },
+    "sanitisation": {
+      "type": "object",
+      "description": "Present on an agent-sanitised document. Records how the pseudonymisation was done and states plainly that it is best-effort.",
+      "required": ["method", "guarantee", "disclaimer", "pseudonym_map_emitted"],
+      "properties": {
+        "method": { "type": "string" },
+        "guarantee": { "type": "string", "enum": ["best-effort"] },
+        "disclaimer": { "type": "string" },
+        "pseudonym_map_emitted": { "type": "boolean" },
+        "consistency": { "type": "string" },
+        "pseudonymised_classes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["class", "count"],
+            "properties": {
+              "class": { "type": "string" },
+              "count": { "type": "integer" }
+            }
+          }
+        },
+        "retained_by_design": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "reference": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
     "diff": {
       "type": "object",
       "required": ["format_version", "old_snapshot", "new_snapshot", "interval"],

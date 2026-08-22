@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from reducers.artifact_profiles import PRIVATE_REDUCED, PROFILE_FIELD
 from reducers.policy_baseline import (
     AUTHORIZED_KEY_LISTING_LIMIT,
     NON_INTERACTIVE_SHELLS,
@@ -1671,6 +1672,7 @@ def reduce_snapshot(snapshot_dir: Path, policy: Policy | None = None) -> dict[st
         findings.extend(policy_findings)
 
     summary = {
+        PROFILE_FIELD: PRIVATE_REDUCED,
         "snapshot": {
             "host": meta.get("host"),
             "date_utc": meta.get("date_utc"),

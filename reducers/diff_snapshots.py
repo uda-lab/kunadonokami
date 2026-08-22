@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from reducers.artifact_profiles import PRIVATE_REDUCED, PROFILE_FIELD
 from reducers.reduce_snapshot import (
     COLLECTED_CLASSIFICATIONS,
     COMMAND_HEADER_RE,
@@ -1050,6 +1051,7 @@ def diff_snapshots(old_dir: Path, new_dir: Path) -> dict[str, object]:
     ]
 
     return {
+        PROFILE_FIELD: PRIVATE_REDUCED,
         "diff": {
             "format_version": DIFF_FORMAT_VERSION,
             "old_snapshot": snapshot_identity(old),

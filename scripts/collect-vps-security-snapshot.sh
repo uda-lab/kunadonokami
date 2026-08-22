@@ -272,9 +272,12 @@ write_sudo_shell_cmd systemd-etc-ls.txt find 'find /etc/systemd/system -maxdepth
 
 # Container inventory. On a host whose operator account is in the docker group
 # this is root-equivalent surface, so the images and published ports belong in
-# the snapshot.
-write_sudo_shell_cmd docker-ps.txt docker 'docker ps -a --format "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}\t{{.CreatedAt}}" 2>&1 | head -n 200'
-write_sudo_shell_cmd docker-images.txt docker 'docker image ls --format "{{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.Size}}\t{{.CreatedAt}}" 2>&1 | head -n 200'
+# the snapshot. The listing is bounded, so the full count is recorded separately:
+# a reviewer must not read a truncated list as the whole inventory. A docker CLI
+# that runs but fails - an unreachable daemon - exits nonzero rather than
+# reporting an empty inventory.
+write_sudo_shell_cmd docker-ps.txt docker 'out="$(docker ps -a --format "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}\t{{.CreatedAt}}" 2>&1)"; rc=$?; if [ "$rc" -ne 0 ]; then echo "docker_error_exit=$rc"; printf "%s\n" "$out"; exit "$rc"; fi; echo "total_containers=$(printf "%s" "$out" | grep -c . || true)"; echo "# containers"; printf "%s\n" "$out" | head -n 200'
+write_sudo_shell_cmd docker-images.txt docker 'out="$(docker image ls --format "{{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.Size}}\t{{.CreatedAt}}" 2>&1)"; rc=$?; if [ "$rc" -ne 0 ]; then echo "docker_error_exit=$rc"; printf "%s\n" "$out"; exit "$rc"; fi; echo "total_images=$(printf "%s" "$out" | grep -c . || true)"; echo "# images"; printf "%s\n" "$out" | head -n 200'
 
 # Patch and reboot state. "Not rebooted in months with N pending security
 # updates" answers the "what changed while I was away" question as directly as
@@ -283,7 +286,10 @@ write_shell_cmd uptime.txt uptime 'echo "boot_time=$(uptime -s 2>/dev/null)"; up
 # The marker file is absent on a host that needs no reboot, which is a normal
 # empty result rather than a missing tool.
 write_sudo_shell_cmd reboot-required.txt '' 'if [ -e /var/run/reboot-required ]; then echo "reboot_required=yes"; cat /var/run/reboot-required 2>/dev/null; else echo "reboot_required=no"; fi; if [ -e /var/run/reboot-required.pkgs ]; then echo "# reboot_required_packages"; head -n 100 /var/run/reboot-required.pkgs; fi'
-write_shell_cmd apt-upgradable.txt apt 'echo "unattended_upgrades_enabled=$(systemctl is-enabled unattended-upgrades 2>/dev/null || echo unknown)"; echo "unattended_upgrades_active=$(systemctl is-active unattended-upgrades 2>/dev/null || echo unknown)"; echo "# upgradable"; apt list --upgradable 2>/dev/null | head -n 200'
+# apt sorts by package name, so a bounded list can drop every security update
+# past the boundary. The totals are counted over the whole output before it is
+# bounded, and are what the reducer reports.
+write_shell_cmd apt-upgradable.txt apt 'out="$(apt list --upgradable 2>/dev/null)"; rc=$?; if [ "$rc" -ne 0 ]; then echo "apt_error_exit=$rc"; exit "$rc"; fi; upgradable="$(printf "%s\n" "$out" | grep "upgradable from" || true)"; echo "unattended_upgrades_enabled=$(systemctl is-enabled unattended-upgrades 2>/dev/null || echo unknown)"; echo "unattended_upgrades_active=$(systemctl is-active unattended-upgrades 2>/dev/null || echo unknown)"; echo "total_upgradable=$(printf "%s" "$upgradable" | grep -c . || true)"; echo "total_security_upgradable=$(printf "%s" "$upgradable" | grep -c -- "-security" || true)"; echo "# upgradable"; printf "%s\n" "$upgradable" | head -n 200'
 
 # Accepted SSH keys, as fingerprints rather than key material: the fingerprint
 # is the form a reviewer can compare against known keys, and the mtime is the

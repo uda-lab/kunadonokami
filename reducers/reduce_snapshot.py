@@ -5,10 +5,24 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
+
+from reducers.policy_baseline import (
+    AUTHORIZED_KEY_LISTING_LIMIT,
+    NON_INTERACTIVE_SHELLS,
+    ROOT_EQUIVALENT_GROUPS,
+    Evidence,
+    Observation,
+    Policy,
+    PolicyError,
+    evaluate,
+    load_policy,
+    no_policy_summary,
+)
 
 
 KNOWN_ARTIFACTS = {
@@ -150,6 +164,12 @@ BOOT_ID_RE = re.compile(r"\b[0-9a-f]{32}\b")
 # ssh-keygen reports RSA below this many bits as a legacy key worth replacing.
 MIN_MODERN_RSA_BITS = 3072
 LEGACY_KEY_TYPES = frozenset({"dsa", "dss"})
+PASSWD_ENTRY_RE = re.compile(r"^(?P<name>[^:#\s]+):(?P<uid>\d+):(?P<shell>\S*)$")
+# "uid=1000(deployer) gid=1000(deployer) groups=..." as id(1) prints it.
+COLLECTOR_USER_RE = re.compile(r"uid=\d+\((?P<name>[^)]+)\)")
+# The artifacts an SSH event can be read from; a baseline over SSH sources is
+# undetermined when none of them was collected.
+SSH_LOG_ARTIFACTS = ("journal-ssh.txt", "journal-sshd.txt", "auth.log.txt")
 MAX_LISTED_UPGRADES = 50
 # The line bound the collector applies to its listings.
 BOUNDED_LISTING_LIMIT = 200
@@ -863,10 +883,28 @@ def parse_privileged_groups(snapshot_dir: Path) -> dict[str, object]:
             if group_match:
                 groups.append(group_match.group(1))
     root_equivalent = [group for group in groups if group in {"sudo", "docker", "wheel"}]
+    name_match = COLLECTOR_USER_RE.search(collector_user)
     return {
+        "collector_user": name_match.group("name") if name_match else None,
         "collector_user_groups": groups,
         "root_equivalent_groups": root_equivalent,
     }
+
+
+def parse_accounts(snapshot_dir: Path) -> dict[str, dict[str, object]]:
+    """Local accounts as name -> uid and login shell."""
+    accounts: dict[str, dict[str, object]] = {}
+    for line in strip_headers(read_text(snapshot_dir / "passwd-users.txt")).splitlines():
+        match = PASSWD_ENTRY_RE.match(line.strip())
+        if not match:
+            continue
+        uid = int(match.group("uid"))
+        accounts[match.group("name")] = {
+            "uid": uid,
+            "shell": match.group("shell"),
+            "uid_zero": uid == 0,
+        }
+    return accounts
 
 
 @dataclass
@@ -1447,7 +1485,128 @@ def build_findings(
     return findings
 
 
-def reduce_snapshot(snapshot_dir: Path) -> dict[str, object]:
+def artifact_collected(health: dict[str, ArtifactHealth], name: str) -> bool:
+    return health[name].classification in COLLECTED_CLASSIFICATIONS
+
+
+def collect_baseline_evidence(
+    snapshot_dir: Path,
+    health: dict[str, ArtifactHealth],
+    ssh_summary: dict[str, object],
+    listening_services: dict[str, object],
+    containers: dict[str, object],
+    authorized_keys: dict[str, object],
+    privileged_groups: dict[str, object],
+) -> Evidence:
+    """Gather what a baseline reads, together with what the snapshot cannot say.
+
+    Every observation carries its own availability, because a baseline over an
+    artifact the snapshot never collected has to report that it could not be
+    evaluated rather than that nothing was out of place.
+    """
+    ssh_logs_collected = [name for name in SSH_LOG_ARTIFACTS if artifact_collected(health, name)]
+    accepted_logins = Observation(
+        items=list(ssh_summary["accepted_logins"]),  # type: ignore[arg-type]
+        available=bool(ssh_logs_collected),
+        unavailable_reason=(
+            None
+            if ssh_logs_collected
+            else "no SSH log artifact was collected, so accepted logins are unknown"
+        ),
+    )
+
+    keys = list(authorized_keys["keys"])  # type: ignore[arg-type]
+    key_listing_truncated = len(keys) >= AUTHORIZED_KEY_LISTING_LIMIT
+    authorized_key_observation = Observation(
+        items=keys,
+        available=bool(authorized_keys["collected"]),
+        unavailable_reason=authorized_keys["unavailable_reason"],  # type: ignore[arg-type]
+        lower_bound_note=(
+            f"the key listing reached the collector's bound of "
+            f"{AUTHORIZED_KEY_LISTING_LIMIT} lines, so keys past it were not compared"
+            if key_listing_truncated
+            else None
+        ),
+    )
+
+    listening_collected = artifact_collected(health, "ss-listening.txt")
+    services = [
+        {**service, "exposure": "public"}
+        for service in listening_services["public_services"]  # type: ignore[union-attr]
+    ] + [
+        {**service, "exposure": "loopback"}
+        for service in listening_services["loopback_services"]  # type: ignore[union-attr]
+    ]
+    listening_observation = Observation(
+        items=services,
+        available=listening_collected,
+        unavailable_reason=(
+            None if listening_collected else unavailable_reason(read_artifact(snapshot_dir, "ss-listening.txt", health))
+        ),
+    )
+
+    container_observation = Observation(
+        items=list(containers["containers"]),  # type: ignore[arg-type]
+        available=bool(containers["collected"]),
+        unavailable_reason=containers["unavailable_reason"],  # type: ignore[arg-type]
+        lower_bound_note=(
+            "the container listing was truncated, so containers past it were not compared"
+            if containers["containers_truncated"]
+            else None
+        ),
+    )
+
+    accounts_collected = artifact_collected(health, "passwd-users.txt")
+    interactive = [
+        {"name": name, **values}
+        for name, values in sorted(parse_accounts(snapshot_dir).items())
+        if str(values["shell"]) not in NON_INTERACTIVE_SHELLS
+    ]
+    interactive_observation = Observation(
+        items=interactive,
+        available=accounts_collected,
+        unavailable_reason=(
+            None
+            if accounts_collected
+            else unavailable_reason(read_artifact(snapshot_dir, "passwd-users.txt", health))
+        ),
+    )
+
+    collector_user = privileged_groups["collector_user"]
+    groups = [
+        group
+        for group in privileged_groups["collector_user_groups"]  # type: ignore[union-attr]
+        if group in ROOT_EQUIVALENT_GROUPS
+    ]
+    privileged_observation = Observation(
+        items=(
+            [{"name": collector_user, "groups": groups}] if collector_user and groups else []
+        ),
+        available=bool(collector_user),
+        unavailable_reason=(
+            None
+            if collector_user
+            else "meta.txt records no collector user, so no group membership is known"
+        ),
+        # The snapshot records group membership for the collector user alone. It
+        # never enumerates /etc/group, so it cannot speak for other accounts.
+        lower_bound_note=(
+            "the snapshot records group membership for the collector user only, so "
+            "other accounts were not compared"
+        ),
+    )
+
+    return Evidence(
+        accepted_logins=accepted_logins,
+        authorized_keys=authorized_key_observation,
+        listening_services=listening_observation,
+        containers=container_observation,
+        interactive_accounts=interactive_observation,
+        privileged_accounts=privileged_observation,
+    )
+
+
+def reduce_snapshot(snapshot_dir: Path, policy: Policy | None = None) -> dict[str, object]:
     status_map = parse_collection_status(read_text(snapshot_dir / "collection-status.txt"))
     health = [classify_artifact(snapshot_dir, name, status_map) for name in KNOWN_ARTIFACTS]
     health_by_name = {item.name: item for item in health}
@@ -1475,6 +1634,21 @@ def reduce_snapshot(snapshot_dir: Path) -> dict[str, object]:
         patch_state=patch_state,
         authorized_keys=authorized_keys,
     )
+
+    if policy is None:
+        policy_baseline = no_policy_summary()
+    else:
+        evidence = collect_baseline_evidence(
+            snapshot_dir,
+            health_by_name,
+            ssh_summary,
+            listening_services,
+            containers,
+            authorized_keys,
+            privileged_groups,
+        )
+        policy_findings, policy_baseline = evaluate(policy, evidence)
+        findings.extend(policy_findings)
 
     summary = {
         "snapshot": {
@@ -1520,6 +1694,7 @@ def reduce_snapshot(snapshot_dir: Path) -> dict[str, object]:
         "authorized_keys": authorized_keys,
         "systemd_etc_units": systemd_etc_units,
         "journal_coverage": journal_coverage,
+        "policy_baseline": policy_baseline,
         "findings": findings,
     }
     return summary
@@ -1537,11 +1712,27 @@ def main(argv: Iterable[str] | None = None) -> int:
         type=Path,
         help="Write JSON to this file. Defaults to <snapshot_dir>/reduced-security-summary.json",
     )
+    parser.add_argument(
+        "--policy",
+        type=Path,
+        help=(
+            "Compare the snapshot against this baseline policy file. Without it no "
+            "baseline is applied, and the summary says so."
+        ),
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    policy = None
+    if args.policy is not None:
+        try:
+            policy = load_policy(args.policy)
+        except PolicyError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
 
     snapshot_dir = args.snapshot_dir.resolve()
     output_path = args.output or (snapshot_dir / "reduced-security-summary.json")
-    summary = reduce_snapshot(snapshot_dir)
+    summary = reduce_snapshot(snapshot_dir, policy=policy)
     write_json(output_path, summary)
     return 0
 
